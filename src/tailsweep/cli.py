@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+
+import httpx
+import websockets
+
+from . import __version__
+from .backtest import format_report, run_backtest
+from .collector import collect
+from .config import load_settings
+from .discovery import GammaClient, format_market
+from .storage import Store
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="tailsweep")
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("doctor", help="check local configuration")
+    sub.add_parser("discover", help="show the current/upcoming BTC 5m market")
+    collect_cmd = sub.add_parser("collect", help="collect books and reference prices")
+    group = collect_cmd.add_mutually_exclusive_group()
+    group.add_argument("--markets", type=int, default=1)
+    group.add_argument("--forever", action="store_true")
+    backtest = sub.add_parser("backtest", help="paper-trading backtest")
+    backtest.add_argument("--cutoffs", default="60,30,10")
+    backtest.add_argument("--stake", type=float, default=25.0)
+    return parser
+
+
+async def _discover() -> None:
+    async with httpx.AsyncClient(timeout=10) as client:
+        market = await GammaClient(client).discover()
+    print(format_market(market))
+
+
+def main() -> None:
+    args = _parser().parse_args()
+    settings = load_settings()
+    if args.command == "doctor":
+        store = Store(settings.db_path)
+        counts = store.counts()
+        store.close()
+        print(f"python: {sys.version.split()[0]}")
+        print(f"httpx: {httpx.__version__}")
+        print(f"websockets: {websockets.__version__}")
+        print(f"database: {settings.db_path} {counts}")
+        print(
+            "official_twap: ready"
+            if settings.has_official_twap_credentials
+            else "official_twap: unavailable (proxy mode will be used)"
+        )
+    elif args.command == "discover":
+        asyncio.run(_discover())
+    elif args.command == "collect":
+        limit = None if args.forever else args.markets
+        if limit is not None and limit <= 0:
+            raise SystemExit("--markets must be positive")
+        asyncio.run(collect(settings, market_limit=limit))
+    elif args.command == "backtest":
+        cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
+        if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):
+            raise SystemExit("cutoffs must be between 1 and 299 seconds")
+        print(format_report(run_backtest(settings.db_path, cutoffs, args.stake)))
+
+
+if __name__ == "__main__":
+    main()

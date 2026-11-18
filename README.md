@@ -1,0 +1,63 @@
+# Polymarket BTC 尾盘研究器
+
+这是第一版可运行 MVP：自动发现当前 BTC 5 分钟 Up/Down 市场，采集 Up/Down 完整盘口，采集 60 秒参考 TWAP，保存到 SQLite，并在到期前 60 / 30 / 10 秒按真实盘口深度、滑点和 crypto taker fee 做模拟交易回测。
+
+> 当前只做研究和 paper trading，不包含真钱下单。
+
+## 为什么要区分“官方 TWAP”和“代理 TWAP”
+
+5 分钟市场从 2026-08-14 起使用 Chainlink 60 秒 TWAP，并且开盘和结算都取该 TWAP。官方实时流需要 Polymarket CLOB API credentials 和 Chainlink API key。没有密钥时，本项目会用 Coinbase BTC-USD 成交价计算 60 秒滚动代理 TWAP；它只用于开发和特征研究，**不能当作结算真值**。之所以不用 Binance 作为加拿大默认源，是因为其公共 WebSocket 在加拿大会返回 HTTP 451。
+
+## 快速开始
+
+```bash
+cd polymarket-tail-sweeper
+python -m venv .venv
+source .venv/bin/activate  # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+cp .env.example .env
+
+tailsweep doctor
+tailsweep discover
+tailsweep collect --markets 3
+tailsweep backtest --cutoffs 60,30,10 --stake 25
+```
+
+持续采集：
+
+```bash
+tailsweep collect --forever
+```
+
+采集器如果在一个周期中途启动，会自动等待下一个完整周期，确保开盘 TWAP 不缺失；它也会自动回查数据库里尚未结算的旧市场。
+
+## 官方 TWAP 配置
+
+把以下四项写进本机 `.env`，不要发到聊天或提交到 Git：
+
+```dotenv
+POLYMARKET_API_KEY=...
+POLYMARKET_API_SECRET=...
+POLYMARKET_API_PASSPHRASE=...
+CHAINLINK_API_KEY=...
+```
+
+`tailsweep doctor` 会显示 `official_twap: ready`，但不会打印密钥。
+
+## 回测口径
+
+- 在每个 cutoff 取不晚于该时刻的最新参考价和盘口快照。
+- 当前 TWAP >= 开盘 TWAP 时选择 Up，否则选择 Down；平局归 Up。
+- 按 asks 从低到高吃单，模拟实际深度与滑点。
+- Crypto taker fee：`shares × 0.07 × price × (1-price)`，逐档计算。
+- 只有已解析出最终 outcome 的市场才进入收益统计。
+- 报告会分开标记 `official` 与 `proxy`，禁止混合解释。
+
+## 数据表
+
+- `markets`：市场、token IDs、起止时间、最终结果。
+- `reference_ticks`：官方或代理 TWAP。
+- `book_ticks`：每个 outcome 的盘口快照与完整 bids/asks。
+
+下一阶段是在收集至少数百个市场后，用 walk-forward 校准模型替代当前的简单方向规则，并加入延迟、成交失败率和信号阈值。
+
