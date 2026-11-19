@@ -8,7 +8,7 @@ import httpx
 import websockets
 
 from . import __version__
-from .backtest import format_report, run_backtest
+from .backtest import format_eligibility_report, format_report, run_backtest_detailed
 from .collector import collect
 from .config import load_settings
 from .discovery import GammaClient, format_market
@@ -68,13 +68,14 @@ def main() -> None:
             raise SystemExit("cutoffs must be between 1 and 299 seconds")
         if args.bootstrap_samples <= 0:
             raise SystemExit("--bootstrap-samples must be positive")
+        run = run_backtest_detailed(settings.db_path, cutoffs, args.stake)
         print(
             format_report(
-                run_backtest(settings.db_path, cutoffs, args.stake),
-                bootstrap_samples=args.bootstrap_samples,
-                seed=args.seed,
+                run.results, bootstrap_samples=args.bootstrap_samples, seed=args.seed
             )
         )
+        print()
+        print(format_eligibility_report(run.eligibility))
 
 
 if __name__ == "__main__":

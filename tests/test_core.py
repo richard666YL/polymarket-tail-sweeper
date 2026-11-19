@@ -4,7 +4,14 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tailsweep.backtest import Result, format_report, run_backtest, summarize_results
+from tailsweep.backtest import (
+    Result,
+    format_eligibility_report,
+    format_report,
+    run_backtest,
+    run_backtest_detailed,
+    summarize_results,
+)
 from tailsweep.domain import Market
 from tailsweep.fees import taker_fee
 from tailsweep.orderbook import simulate_buy
@@ -70,12 +77,47 @@ class BacktestTests(unittest.TestCase):
                     }
                 ],
             )
+            missing_book_market = Market(
+                event_slug="btc-updown-5m-1600",
+                market_id="2",
+                condition_id="0x2",
+                start_ts=1600,
+                end_ts=1900,
+                up_token="up-2",
+                down_token="down-2",
+                description="missing book test",
+                resolved_outcome="Up",
+            )
+            store.upsert_market(missing_book_market, 1_600_000)
+            store.add_reference(1_600_000, "chainlink_twap_60s", 100, True)
+            store.add_reference(1_840_000, "chainlink_twap_60s", 101, True)
             store.close()
 
             results = run_backtest(path, [60], 25)
             self.assertEqual(len(results), 1)
             self.assertTrue(results[0].won)
             self.assertGreater(results[0].pnl, 0)
+
+            detailed = run_backtest_detailed(path, [60], 25)
+            official = next(
+                row for row in detailed.eligibility if row.source_kind == "official"
+            )
+            proxy = next(row for row in detailed.eligibility if row.source_kind == "proxy")
+            self.assertEqual(official.candidate_markets, 2)
+            self.assertEqual(official.eligible, 1)
+            self.assertEqual(official.missing_book, 1)
+            self.assertEqual(proxy.missing_opening_reference, 2)
+            self.assertEqual(
+                official.candidate_markets,
+                official.eligible
+                + official.missing_opening_reference
+                + official.missing_cutoff_reference
+                + official.missing_book
+                + official.no_fill,
+            )
+            quality_report = format_eligibility_report(detailed.eligibility)
+            self.assertIn("missing_book", quality_report)
+            self.assertIn("partial_fills", quality_report)
 
 
 class StatisticalReportTests(unittest.TestCase):

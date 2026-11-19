@@ -36,6 +36,25 @@ class Summary:
     roi_ci_high: float
 
 
+@dataclass(frozen=True)
+class Eligibility:
+    source_kind: str
+    cutoff: int
+    candidate_markets: int
+    eligible: int
+    missing_opening_reference: int
+    missing_cutoff_reference: int
+    missing_book: int
+    no_fill: int
+    partial_fills: int
+
+
+@dataclass(frozen=True)
+class BacktestRun:
+    results: list[Result]
+    eligibility: list[Eligibility]
+
+
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
     return db.execute(
         """
@@ -58,23 +77,40 @@ def _opening_reference(db: sqlite3.Connection, start_ms: int, official: int) -> 
     ).fetchone()
 
 
-def run_backtest(path: Path, cutoffs: list[int], stake: float) -> list[Result]:
+def run_backtest_detailed(path: Path, cutoffs: list[int], stake: float) -> BacktestRun:
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     results: list[Result] = []
+    counters: dict[tuple[str, int], dict[str, int]] = {}
     try:
         markets = db.execute(
             "SELECT * FROM markets WHERE resolved_outcome IN ('Up','Down') ORDER BY start_ts"
         ).fetchall()
+        for source in ("official", "proxy"):
+            for cutoff in cutoffs:
+                counters[(source, cutoff)] = {
+                    "candidate_markets": len(markets),
+                    "eligible": 0,
+                    "missing_opening_reference": 0,
+                    "missing_cutoff_reference": 0,
+                    "missing_book": 0,
+                    "no_fill": 0,
+                    "partial_fills": 0,
+                }
         for market in markets:
             for official in (1, 0):
+                source = "official" if official else "proxy"
                 opening = _opening_reference(db, market["start_ts"] * 1000, official)
                 if opening is None:
+                    for cutoff in cutoffs:
+                        counters[(source, cutoff)]["missing_opening_reference"] += 1
                     continue
                 for cutoff in cutoffs:
+                    counter = counters[(source, cutoff)]
                     target_ms = (market["end_ts"] - cutoff) * 1000
                     current = _latest_reference(db, target_ms, official)
                     if current is None:
+                        counter["missing_cutoff_reference"] += 1
                         continue
                     side = "Up" if current["value"] >= opening["value"] else "Down"
                     book = db.execute(
@@ -86,9 +122,11 @@ def run_backtest(path: Path, cutoffs: list[int], stake: float) -> list[Result]:
                         (market["event_slug"], side, target_ms, target_ms - 2_000),
                     ).fetchone()
                     if book is None:
+                        counter["missing_book"] += 1
                         continue
                     fill = simulate_buy(json.loads(book["asks_json"]), stake)
                     if fill.shares <= 0:
+                        counter["no_fill"] += 1
                         continue
                     won = side == market["resolved_outcome"]
                     spent = fill.cost + fill.fee
@@ -97,7 +135,7 @@ def run_backtest(path: Path, cutoffs: list[int], stake: float) -> list[Result]:
                         Result(
                             slug=market["event_slug"],
                             cutoff=cutoff,
-                            source_kind="official" if official else "proxy",
+                            source_kind=source,
                             side=side,
                             won=won,
                             shares=fill.shares,
@@ -107,9 +145,21 @@ def run_backtest(path: Path, cutoffs: list[int], stake: float) -> list[Result]:
                             fully_filled=fill.fully_filled,
                         )
                     )
+                    counter["eligible"] += 1
+                    if not fill.fully_filled:
+                        counter["partial_fills"] += 1
     finally:
         db.close()
-    return results
+    eligibility = [
+        Eligibility(source_kind=source, cutoff=cutoff, **counters[(source, cutoff)])
+        for source, cutoff in sorted(counters)
+    ]
+    return BacktestRun(results=results, eligibility=eligibility)
+
+
+def run_backtest(path: Path, cutoffs: list[int], stake: float) -> list[Result]:
+    """Compatibility wrapper returning only eligible paper-trading results."""
+    return run_backtest_detailed(path, cutoffs, stake).results
 
 
 def _percentile(values: list[float], probability: float) -> float:
@@ -203,5 +253,22 @@ def format_report(
         f"ROI intervals: trade-level percentile bootstrap, 95%, samples={bootstrap_samples}, "
         f"seed={seed}."
     )
+    return "\n".join(lines)
+
+
+def format_eligibility_report(rows: list[Eligibility]) -> str:
+    """Show why resolved market/source/cutoff opportunities were excluded."""
+    lines = [
+        "data_quality source  cutoff  candidates  eligible  missing_open  "
+        "missing_cutoff  missing_book  no_fill  partial_fills"
+    ]
+    for row in rows:
+        lines.append(
+            f"data_quality {row.source_kind:<8} {row.cutoff:>4}s  "
+            f"{row.candidate_markets:>10}  {row.eligible:>8}  "
+            f"{row.missing_opening_reference:>12}  "
+            f"{row.missing_cutoff_reference:>14}  {row.missing_book:>12}  "
+            f"{row.no_fill:>7}  {row.partial_fills:>13}"
+        )
     return "\n".join(lines)
 
