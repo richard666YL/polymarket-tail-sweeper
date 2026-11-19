@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,19 @@ class Result:
     pnl: float
     average_price: float
     fully_filled: bool
+
+
+@dataclass(frozen=True)
+class Summary:
+    source_kind: str
+    cutoff: int
+    trades: int
+    wins: int
+    spent: float
+    pnl: float
+    roi: float
+    roi_ci_low: float
+    roi_ci_high: float
 
 
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
@@ -98,18 +112,96 @@ def run_backtest(path: Path, cutoffs: list[int], stake: float) -> list[Result]:
     return results
 
 
-def format_report(results: list[Result]) -> str:
+def _percentile(values: list[float], probability: float) -> float:
+    """Return a linearly interpolated percentile from a sorted, non-empty sample."""
+    position = probability * (len(values) - 1)
+    lower = int(position)
+    upper = min(lower + 1, len(values) - 1)
+    weight = position - lower
+    return values[lower] * (1 - weight) + values[upper] * weight
+
+
+def _bootstrap_roi(
+    rows: list[Result], *, samples: int, confidence: float, seed: str
+) -> tuple[float, float]:
+    """Percentile bootstrap interval for aggregate ROI, resampling whole trades."""
+    rng = random.Random(seed)
+    rois: list[float] = []
+    for _ in range(samples):
+        draw = [rows[rng.randrange(len(rows))] for _ in rows]
+        spent = sum(row.spent for row in draw)
+        rois.append(sum(row.pnl for row in draw) / spent)
+    rois.sort()
+    tail = (1 - confidence) / 2
+    return _percentile(rois, tail), _percentile(rois, 1 - tail)
+
+
+def summarize_results(
+    results: list[Result],
+    *,
+    bootstrap_samples: int = 5_000,
+    confidence: float = 0.95,
+    seed: int = 1729,
+) -> list[Summary]:
+    """Aggregate each source/cutoff group with a deterministic trade-level bootstrap."""
+    if bootstrap_samples <= 0:
+        raise ValueError("bootstrap_samples must be positive")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
+
+    summaries: list[Summary] = []
+    keys = sorted({(row.source_kind, row.cutoff) for row in results})
+    for source, cutoff in keys:
+        rows = [
+            row for row in results if row.source_kind == source and row.cutoff == cutoff
+        ]
+        spent = sum(row.spent for row in rows)
+        pnl = sum(row.pnl for row in rows)
+        low, high = _bootstrap_roi(
+            rows,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            seed=f"{seed}:{source}:{cutoff}",
+        )
+        summaries.append(
+            Summary(
+                source_kind=source,
+                cutoff=cutoff,
+                trades=len(rows),
+                wins=sum(row.won for row in rows),
+                spent=spent,
+                pnl=pnl,
+                roi=pnl / spent,
+                roi_ci_low=low,
+                roi_ci_high=high,
+            )
+        )
+    return summaries
+
+
+def format_report(
+    results: list[Result], *, bootstrap_samples: int = 5_000, seed: int = 1729
+) -> str:
     if not results:
         return "No eligible resolved markets yet. Collect more markets and refresh their outcomes."
-    lines = ["source  cutoff  trades  win_rate  pnl_usdc  roi"]
-    keys = sorted({(r.source_kind, r.cutoff) for r in results})
-    for source, cutoff in keys:
-        rows = [r for r in results if r.source_kind == source and r.cutoff == cutoff]
-        wins = sum(r.won for r in rows)
-        pnl = sum(r.pnl for r in rows)
-        spent = sum(r.spent for r in rows)
+    summaries = summarize_results(
+        results, bootstrap_samples=bootstrap_samples, confidence=0.95, seed=seed
+    )
+    lines = ["source  cutoff  trades  win_rate  pnl_usdc      roi       roi_95%_ci"]
+    for row in summaries:
         lines.append(
-            f"{source:<8} {cutoff:>4}s  {len(rows):>6}  {wins / len(rows):>8.1%}  "
-            f"{pnl:>8.2f}  {pnl / spent:>7.1%}"
+            f"{row.source_kind:<8} {row.cutoff:>4}s  {row.trades:>6}  "
+            f"{row.wins / row.trades:>8.1%}  {row.pnl:>8.2f}  {row.roi:>7.1%}  "
+            f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
         )
+    if any(row.trades < 20 for row in summaries):
+        lines.append(
+            "Exploratory warning: groups with fewer than 20 trades are too small for "
+            "a stability claim."
+        )
+    lines.append(
+        f"ROI intervals: trade-level percentile bootstrap, 95%, samples={bootstrap_samples}, "
+        f"seed={seed}."
+    )
     return "\n".join(lines)
+

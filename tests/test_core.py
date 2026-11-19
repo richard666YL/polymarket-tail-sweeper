@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tailsweep.backtest import run_backtest
+from tailsweep.backtest import Result, format_report, run_backtest, summarize_results
 from tailsweep.domain import Market
 from tailsweep.fees import taker_fee
 from tailsweep.orderbook import simulate_buy
@@ -78,5 +78,48 @@ class BacktestTests(unittest.TestCase):
             self.assertGreater(results[0].pnl, 0)
 
 
+class StatisticalReportTests(unittest.TestCase):
+    @staticmethod
+    def _result(slug: str, pnl: float, won: bool) -> Result:
+        return Result(
+            slug=slug,
+            cutoff=60,
+            source_kind="official",
+            side="Up",
+            won=won,
+            shares=25 + pnl,
+            spent=25,
+            pnl=pnl,
+            average_price=0.5,
+            fully_filled=True,
+        )
+
+    def test_bootstrap_summary_is_reproducible_and_contains_point_estimate(self) -> None:
+        results = [self._result("a", 10, True), self._result("b", -5, False)]
+        first = summarize_results(results, bootstrap_samples=1_000, seed=42)[0]
+        second = summarize_results(results, bootstrap_samples=1_000, seed=42)[0]
+
+        self.assertEqual(first, second)
+        self.assertAlmostEqual(first.roi, 0.10)
+        self.assertLessEqual(first.roi_ci_low, first.roi)
+        self.assertGreaterEqual(first.roi_ci_high, first.roi)
+
+    def test_report_labels_method_and_small_samples(self) -> None:
+        report = format_report(
+            [self._result("a", 10, True), self._result("b", -5, False)],
+            bootstrap_samples=100,
+            seed=42,
+        )
+
+        self.assertIn("roi_95%_ci", report)
+        self.assertIn("Exploratory warning", report)
+        self.assertIn("samples=100, seed=42", report)
+
+    def test_rejects_invalid_bootstrap_configuration(self) -> None:
+        with self.assertRaises(ValueError):
+            summarize_results([self._result("a", 1, True)], bootstrap_samples=0)
+
+
 if __name__ == "__main__":
     unittest.main()
+

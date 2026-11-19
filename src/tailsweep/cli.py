@@ -28,6 +28,8 @@ def _parser() -> argparse.ArgumentParser:
     backtest = sub.add_parser("backtest", help="paper-trading backtest")
     backtest.add_argument("--cutoffs", default="60,30,10")
     backtest.add_argument("--stake", type=float, default=25.0)
+    backtest.add_argument("--bootstrap-samples", type=int, default=5_000)
+    backtest.add_argument("--seed", type=int, default=1729)
     return parser
 
 
@@ -64,8 +66,17 @@ def main() -> None:
         cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
         if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):
             raise SystemExit("cutoffs must be between 1 and 299 seconds")
-        print(format_report(run_backtest(settings.db_path, cutoffs, args.stake)))
+        if args.bootstrap_samples <= 0:
+            raise SystemExit("--bootstrap-samples must be positive")
+        print(
+            format_report(
+                run_backtest(settings.db_path, cutoffs, args.stake),
+                bootstrap_samples=args.bootstrap_samples,
+                seed=args.seed,
+            )
+        )
 
 
 if __name__ == "__main__":
     main()
+

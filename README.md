@@ -1,6 +1,6 @@
 # Polymarket BTC 尾盘研究器
 
-这是第一版可运行 MVP：自动发现当前 BTC 5 分钟 Up/Down 市场，采集 Up/Down 完整盘口，采集 60 秒参考 TWAP，保存到 SQLite，并在到期前 60 / 30 / 10 秒按真实盘口深度、滑点和 crypto taker fee 做模拟交易回测。
+这是可运行的研究与 paper-trading 工具：自动发现当前 BTC 5 分钟 Up/Down 市场，采集 Up/Down 完整盘口，采集 60 秒参考 TWAP，保存到 SQLite，并在到期前 60 / 30 / 10 秒按真实盘口深度、滑点和 crypto taker fee 做模拟交易回测。
 
 > 当前只做研究和 paper trading，不包含真钱下单。
 
@@ -52,6 +52,16 @@ CHAINLINK_API_KEY=...
 - Crypto taker fee：`shares × 0.07 × price × (1-price)`，逐档计算。
 - 只有已解析出最终 outcome 的市场才进入收益统计。
 - 报告会分开标记 `official` 与 `proxy`，禁止混合解释。
+
+## 统计不确定性与复现
+
+回测报告除点估计外，还给出 aggregate ROI 的 95% percentile bootstrap 置信区间。每次 bootstrap 以一笔完整交易为重采样单位，并保留该交易的 PnL 与投入金额，因此不同成交价格造成的投入差异会进入区间估计。默认使用 5,000 次重采样和固定随机种子 `1729`；报告会打印这两个参数。
+
+```bash
+tailsweep backtest --bootstrap-samples 10000 --seed 20261119
+```
+
+固定种子使相同数据库、参数和代码得到相同区间。少于 20 笔交易的分组会明确标记为 exploratory；bootstrap 区间只刻画已采样市场的抽样不确定性，不修正市场选择偏差、时间依赖、代理 TWAP 误差或策略调参造成的数据窥探。因此，在积累足够真实市场之前，输出不能解释为已验证的获利能力，也不会在仓库中伪造示例实验结果。
 
 ## 数据表
 
