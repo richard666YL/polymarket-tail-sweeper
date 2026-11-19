@@ -8,7 +8,13 @@ import httpx
 import websockets
 
 from . import __version__
-from .backtest import format_eligibility_report, format_report, run_backtest_detailed
+from .backtest import (
+    format_eligibility_report,
+    format_latency_sweep,
+    format_report,
+    run_backtest_detailed,
+    run_latency_sweep,
+)
 from .collector import collect
 from .config import load_settings
 from .discovery import GammaClient, format_market
@@ -31,6 +37,12 @@ def _parser() -> argparse.ArgumentParser:
     backtest.add_argument("--bootstrap-samples", type=int, default=5_000)
     backtest.add_argument("--seed", type=int, default=1729)
     backtest.add_argument("--latency-ms", type=int, default=0)
+    latency_sweep = sub.add_parser(
+        "latency-sweep", help="paired paper-trading latency sensitivity"
+    )
+    latency_sweep.add_argument("--cutoffs", default="60,30,10")
+    latency_sweep.add_argument("--stake", type=float, default=25.0)
+    latency_sweep.add_argument("--latencies-ms", default="0,250,500,1000")
     return parser
 
 
@@ -84,6 +96,18 @@ def main() -> None:
         )
         print()
         print(format_eligibility_report(run.eligibility))
+    elif args.command == "latency-sweep":
+        cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
+        if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):
+            raise SystemExit("cutoffs must be between 1 and 299 seconds")
+        latencies = [int(x.strip()) for x in args.latencies_ms.split(",") if x.strip()]
+        if not latencies or any(x < 0 for x in latencies):
+            raise SystemExit("latencies must be non-negative integers")
+        print(
+            format_latency_sweep(
+                run_latency_sweep(settings.db_path, cutoffs, args.stake, latencies)
+            )
+        )
 
 
 if __name__ == "__main__":

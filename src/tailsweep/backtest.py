@@ -58,6 +58,18 @@ class BacktestRun:
     eligibility: list[Eligibility]
 
 
+@dataclass(frozen=True)
+class LatencySweepRow:
+    source_kind: str
+    cutoff: int
+    latency_ms: int
+    eligible_at_latency: int
+    common_markets: int
+    spent: float
+    pnl: float
+    roi: float | None
+
+
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
     return db.execute(
         """
@@ -188,6 +200,58 @@ def run_backtest(
     ).results
 
 
+def run_latency_sweep(
+    path: Path,
+    cutoffs: list[int],
+    stake: float,
+    latencies_ms: list[int],
+) -> list[LatencySweepRow]:
+    """Compare latencies on the same eligible market slugs within each result group."""
+    latencies = sorted(set(latencies_ms))
+    if not latencies:
+        raise ValueError("latencies_ms must not be empty")
+    if any(latency < 0 for latency in latencies):
+        raise ValueError("latencies_ms must be non-negative")
+
+    runs = {
+        latency: run_backtest_detailed(
+            path, cutoffs, stake, execution_latency_ms=latency
+        ).results
+        for latency in latencies
+    }
+    rows: list[LatencySweepRow] = []
+    for source in ("official", "proxy"):
+        for cutoff in sorted(set(cutoffs)):
+            by_latency = {
+                latency: {
+                    result.slug: result
+                    for result in results
+                    if result.source_kind == source and result.cutoff == cutoff
+                }
+                for latency, results in runs.items()
+            }
+            common_slugs = set.intersection(
+                *(set(results) for results in by_latency.values())
+            )
+            for latency in latencies:
+                common_results = [by_latency[latency][slug] for slug in sorted(common_slugs)]
+                spent = sum(result.spent for result in common_results)
+                pnl = sum(result.pnl for result in common_results)
+                rows.append(
+                    LatencySweepRow(
+                        source_kind=source,
+                        cutoff=cutoff,
+                        latency_ms=latency,
+                        eligible_at_latency=len(by_latency[latency]),
+                        common_markets=len(common_slugs),
+                        spent=spent,
+                        pnl=pnl,
+                        roi=pnl / spent if spent else None,
+                    )
+                )
+    return rows
+
+
 def _percentile(values: list[float], probability: float) -> float:
     """Return a linearly interpolated percentile from a sorted, non-empty sample."""
     position = probability * (len(values) - 1)
@@ -301,5 +365,24 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
             f"{row.missing_cutoff_reference:>14}  {row.missing_book:>12}  "
             f"{row.no_fill:>7}  {row.partial_fills:>13}"
         )
+    return "\n".join(lines)
+
+
+def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
+    """Format a paired common-support latency sensitivity table."""
+    lines = [
+        "source  cutoff  latency  eligible  common  common_pnl  common_roi"
+    ]
+    for row in rows:
+        roi = f"{row.roi:>10.1%}" if row.roi is not None else f"{'n/a':>10}"
+        lines.append(
+            f"{row.source_kind:<8} {row.cutoff:>4}s  {row.latency_ms:>6}ms  "
+            f"{row.eligible_at_latency:>8}  {row.common_markets:>6}  "
+            f"{row.pnl:>10.2f}  {roi}"
+        )
+    lines.append(
+        "Common support: PnL/ROI use only market slugs eligible at every requested latency; "
+        "eligible is scenario-specific."
+    )
     return "\n".join(lines)
 

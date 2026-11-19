@@ -7,9 +7,11 @@ from tempfile import TemporaryDirectory
 from tailsweep.backtest import (
     Result,
     format_eligibility_report,
+    format_latency_sweep,
     format_report,
     run_backtest,
     run_backtest_detailed,
+    run_latency_sweep,
     summarize_results,
 )
 from tailsweep.domain import Market
@@ -137,9 +139,23 @@ class BacktestTests(unittest.TestCase):
             self.assertAlmostEqual(delayed.results[0].average_price, 0.80)
             self.assertEqual(delayed.results[0].execution_latency_ms, 200)
 
+            sweep = run_latency_sweep(path, [60], 25, [200, 0, 200])
+            official_sweep = [row for row in sweep if row.source_kind == "official"]
+            self.assertEqual([row.latency_ms for row in official_sweep], [0, 200])
+            self.assertTrue(all(row.common_markets == 1 for row in official_sweep))
+            self.assertTrue(all(row.eligible_at_latency == 1 for row in official_sweep))
+            self.assertGreater(official_sweep[0].roi, official_sweep[1].roi)
+            sweep_report = format_latency_sweep(sweep)
+            self.assertIn("common_roi", sweep_report)
+            self.assertIn("Common support", sweep_report)
+
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):
             run_backtest_detailed(Path("unused.db"), [60], 25, execution_latency_ms=-1)
+
+    def test_rejects_empty_latency_sweep(self) -> None:
+        with self.assertRaises(ValueError):
+            run_latency_sweep(Path("unused.db"), [60], 25, [])
 
 
 class StatisticalReportTests(unittest.TestCase):

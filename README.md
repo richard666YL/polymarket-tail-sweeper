@@ -72,7 +72,15 @@ tailsweep backtest --bootstrap-samples 10000 --seed 20261119
 tailsweep backtest --cutoffs 60,30,10 --latency-ms 250
 ```
 
-报告会打印实际使用的延迟和 2 秒最大等待窗口。建议在真实样本充足后分别运行 `0 / 250 / 500 / 1000 ms`，比较 ROI 与纳入率的敏感性；这些情景是 paper-trading 假设，不代表任何真实订单已成交。
+报告会打印实际使用的延迟和 2 秒最大等待窗口。多延迟敏感性可一次运行：
+
+```bash
+tailsweep latency-sweep --cutoffs 60,30,10 --latencies-ms 0,250,500,1000
+```
+
+不同延迟可能因盘口覆盖差异纳入不同市场，直接比较各自 ROI 会混合延迟效应与样本变化。`latency-sweep` 因此在每个参考源和 cutoff 内先取所有延迟均可成交的市场 slug 交集，再只用这批共同样本计算 `common_pnl` 和 `common_roi`；同时保留每个情景原本的 `eligible` 数量，展示共同样本筛选造成的样本损失。
+
+该表是配对的 paper-trading 延迟敏感性分析，不包含真实成交，也不对共同样本之外的市场进行插值。共同样本为零时 ROI 会显示 `n/a`，不能据此作盈利能力结论。
 
 ## 数据完整性与样本纳入
 
