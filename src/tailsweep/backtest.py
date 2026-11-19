@@ -8,6 +8,8 @@ from pathlib import Path
 
 from .orderbook import simulate_buy
 
+MAX_EXECUTION_WAIT_MS = 2_000
+
 
 @dataclass(frozen=True)
 class Result:
@@ -21,6 +23,7 @@ class Result:
     pnl: float
     average_price: float
     fully_filled: bool
+    execution_latency_ms: int
 
 
 @dataclass(frozen=True)
@@ -77,7 +80,15 @@ def _opening_reference(db: sqlite3.Connection, start_ms: int, official: int) -> 
     ).fetchone()
 
 
-def run_backtest_detailed(path: Path, cutoffs: list[int], stake: float) -> BacktestRun:
+def run_backtest_detailed(
+    path: Path,
+    cutoffs: list[int],
+    stake: float,
+    *,
+    execution_latency_ms: int = 0,
+) -> BacktestRun:
+    if execution_latency_ms < 0:
+        raise ValueError("execution_latency_ms must be non-negative")
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     results: list[Result] = []
@@ -113,13 +124,19 @@ def run_backtest_detailed(path: Path, cutoffs: list[int], stake: float) -> Backt
                         counter["missing_cutoff_reference"] += 1
                         continue
                     side = "Up" if current["value"] >= opening["value"] else "Down"
+                    execution_ms = target_ms + execution_latency_ms
                     book = db.execute(
                         """
                         SELECT * FROM book_ticks
-                        WHERE event_slug=? AND outcome=? AND ts_ms<=? AND ts_ms>=?
-                        ORDER BY ts_ms DESC LIMIT 1
+                        WHERE event_slug=? AND outcome=? AND ts_ms>=? AND ts_ms<=?
+                        ORDER BY ts_ms ASC LIMIT 1
                         """,
-                        (market["event_slug"], side, target_ms, target_ms - 2_000),
+                        (
+                            market["event_slug"],
+                            side,
+                            execution_ms,
+                            execution_ms + MAX_EXECUTION_WAIT_MS,
+                        ),
                     ).fetchone()
                     if book is None:
                         counter["missing_book"] += 1
@@ -143,6 +160,7 @@ def run_backtest_detailed(path: Path, cutoffs: list[int], stake: float) -> Backt
                             pnl=pnl,
                             average_price=fill.average_price,
                             fully_filled=fill.fully_filled,
+                            execution_latency_ms=execution_latency_ms,
                         )
                     )
                     counter["eligible"] += 1
@@ -157,9 +175,17 @@ def run_backtest_detailed(path: Path, cutoffs: list[int], stake: float) -> Backt
     return BacktestRun(results=results, eligibility=eligibility)
 
 
-def run_backtest(path: Path, cutoffs: list[int], stake: float) -> list[Result]:
+def run_backtest(
+    path: Path,
+    cutoffs: list[int],
+    stake: float,
+    *,
+    execution_latency_ms: int = 0,
+) -> list[Result]:
     """Compatibility wrapper returning only eligible paper-trading results."""
-    return run_backtest_detailed(path, cutoffs, stake).results
+    return run_backtest_detailed(
+        path, cutoffs, stake, execution_latency_ms=execution_latency_ms
+    ).results
 
 
 def _percentile(values: list[float], probability: float) -> float:
@@ -252,6 +278,11 @@ def format_report(
     lines.append(
         f"ROI intervals: trade-level percentile bootstrap, 95%, samples={bootstrap_samples}, "
         f"seed={seed}."
+    )
+    latency_values = sorted({row.execution_latency_ms for row in results})
+    lines.append(
+        "Execution model: first book at/after signal+latency, "
+        f"latency_ms={latency_values}, max_wait_ms={MAX_EXECUTION_WAIT_MS}."
     )
     return "\n".join(lines)
 

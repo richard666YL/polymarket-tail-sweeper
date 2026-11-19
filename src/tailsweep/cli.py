@@ -30,6 +30,7 @@ def _parser() -> argparse.ArgumentParser:
     backtest.add_argument("--stake", type=float, default=25.0)
     backtest.add_argument("--bootstrap-samples", type=int, default=5_000)
     backtest.add_argument("--seed", type=int, default=1729)
+    backtest.add_argument("--latency-ms", type=int, default=0)
     return parser
 
 
@@ -68,7 +69,14 @@ def main() -> None:
             raise SystemExit("cutoffs must be between 1 and 299 seconds")
         if args.bootstrap_samples <= 0:
             raise SystemExit("--bootstrap-samples must be positive")
-        run = run_backtest_detailed(settings.db_path, cutoffs, args.stake)
+        if args.latency_ms < 0:
+            raise SystemExit("--latency-ms must be non-negative")
+        run = run_backtest_detailed(
+            settings.db_path,
+            cutoffs,
+            args.stake,
+            execution_latency_ms=args.latency_ms,
+        )
         print(
             format_report(
                 run.results, bootstrap_samples=args.bootstrap_samples, seed=args.seed

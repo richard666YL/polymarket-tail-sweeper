@@ -77,6 +77,17 @@ class BacktestTests(unittest.TestCase):
                     }
                 ],
             )
+            store.add_books(
+                market,
+                1_240_250,
+                [
+                    {
+                        "asset_id": "up",
+                        "bids": [{"price": "0.79", "size": "100"}],
+                        "asks": [{"price": "0.80", "size": "100"}],
+                    }
+                ],
+            )
             missing_book_market = Market(
                 event_slug="btc-updown-5m-1600",
                 market_id="2",
@@ -119,6 +130,17 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("missing_book", quality_report)
             self.assertIn("partial_fills", quality_report)
 
+            delayed = run_backtest_detailed(
+                path, [60], 25, execution_latency_ms=200
+            )
+            self.assertEqual(len(delayed.results), 1)
+            self.assertAlmostEqual(delayed.results[0].average_price, 0.80)
+            self.assertEqual(delayed.results[0].execution_latency_ms, 200)
+
+    def test_rejects_negative_execution_latency(self) -> None:
+        with self.assertRaises(ValueError):
+            run_backtest_detailed(Path("unused.db"), [60], 25, execution_latency_ms=-1)
+
 
 class StatisticalReportTests(unittest.TestCase):
     @staticmethod
@@ -134,6 +156,7 @@ class StatisticalReportTests(unittest.TestCase):
             pnl=pnl,
             average_price=0.5,
             fully_filled=True,
+            execution_latency_ms=0,
         )
 
     def test_bootstrap_summary_is_reproducible_and_contains_point_estimate(self) -> None:
@@ -156,6 +179,7 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("roi_95%_ci", report)
         self.assertIn("Exploratory warning", report)
         self.assertIn("samples=100, seed=42", report)
+        self.assertIn("latency_ms=[0]", report)
 
     def test_rejects_invalid_bootstrap_configuration(self) -> None:
         with self.assertRaises(ValueError):
