@@ -78,6 +78,38 @@ class LatencySweepRow:
     seed: int
 
 
+@dataclass(frozen=True)
+class WalkForwardCoverage:
+    source_kind: str
+    common_markets: int
+
+
+@dataclass(frozen=True)
+class WalkForwardFold:
+    source_kind: str
+    fold: int
+    selected_cutoff: int
+    train_markets: int
+    test_markets: int
+    train_start_ts: int
+    train_end_ts: int
+    test_start_ts: int
+    test_end_ts: int
+    train_roi: float
+    test_spent: float
+    test_pnl: float
+    test_roi: float
+
+
+@dataclass(frozen=True)
+class WalkForwardRun:
+    candidate_cutoffs: tuple[int, ...]
+    train_size: int
+    test_size: int
+    coverage: list[WalkForwardCoverage]
+    folds: list[WalkForwardFold]
+
+
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
     return db.execute(
         """
@@ -299,6 +331,83 @@ def run_latency_sweep(
     return rows
 
 
+def run_walk_forward(
+    results: list[Result],
+    candidate_cutoffs: list[int],
+    *,
+    train_size: int,
+    test_size: int,
+) -> WalkForwardRun:
+    """Select the best cutoff on rolling history and evaluate non-overlapping future folds."""
+    cutoffs = tuple(sorted(set(candidate_cutoffs)))
+    if not cutoffs:
+        raise ValueError("candidate_cutoffs must not be empty")
+    if train_size <= 0 or test_size <= 0:
+        raise ValueError("train_size and test_size must be positive")
+
+    coverage: list[WalkForwardCoverage] = []
+    folds: list[WalkForwardFold] = []
+    for source in ("official", "proxy"):
+        by_cutoff = {
+            cutoff: {
+                result.slug: result
+                for result in results
+                if result.source_kind == source and result.cutoff == cutoff
+            }
+            for cutoff in cutoffs
+        }
+        common_slugs = set.intersection(*(set(rows) for rows in by_cutoff.values()))
+        ordered_slugs = sorted(
+            common_slugs,
+            key=lambda slug: by_cutoff[cutoffs[0]][slug].market_start_ts,
+        )
+        coverage.append(
+            WalkForwardCoverage(source_kind=source, common_markets=len(ordered_slugs))
+        )
+
+        cursor = train_size
+        fold_number = 1
+        while cursor + test_size <= len(ordered_slugs):
+            train_slugs = ordered_slugs[cursor - train_size : cursor]
+            test_slugs = ordered_slugs[cursor : cursor + test_size]
+            train_rois: dict[int, float] = {}
+            for cutoff in cutoffs:
+                train_rows = [by_cutoff[cutoff][slug] for slug in train_slugs]
+                train_spent = sum(row.spent for row in train_rows)
+                train_rois[cutoff] = sum(row.pnl for row in train_rows) / train_spent
+            selected = max(cutoffs, key=lambda cutoff: (train_rois[cutoff], -cutoff))
+            test_rows = [by_cutoff[selected][slug] for slug in test_slugs]
+            test_spent = sum(row.spent for row in test_rows)
+            test_pnl = sum(row.pnl for row in test_rows)
+            folds.append(
+                WalkForwardFold(
+                    source_kind=source,
+                    fold=fold_number,
+                    selected_cutoff=selected,
+                    train_markets=len(train_slugs),
+                    test_markets=len(test_slugs),
+                    train_start_ts=by_cutoff[selected][train_slugs[0]].market_start_ts,
+                    train_end_ts=by_cutoff[selected][train_slugs[-1]].market_start_ts,
+                    test_start_ts=by_cutoff[selected][test_slugs[0]].market_start_ts,
+                    test_end_ts=by_cutoff[selected][test_slugs[-1]].market_start_ts,
+                    train_roi=train_rois[selected],
+                    test_spent=test_spent,
+                    test_pnl=test_pnl,
+                    test_roi=test_pnl / test_spent,
+                )
+            )
+            cursor += test_size
+            fold_number += 1
+
+    return WalkForwardRun(
+        candidate_cutoffs=cutoffs,
+        train_size=train_size,
+        test_size=test_size,
+        coverage=coverage,
+        folds=folds,
+    )
+
+
 def _percentile(values: list[float], probability: float) -> float:
     """Return a linearly interpolated percentile from a sorted, non-empty sample."""
     position = probability * (len(values) - 1)
@@ -507,5 +616,48 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             f"{baselines}, samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
             "ordered resampling unit=market slug."
         )
+    return "\n".join(lines)
+
+
+def format_walk_forward(run: WalkForwardRun) -> str:
+    """Format fold-level and aggregate out-of-sample walk-forward results."""
+    coverage = ", ".join(
+        f"{row.source_kind}={row.common_markets}" for row in run.coverage
+    )
+    if not run.folds:
+        return (
+            "No eligible walk-forward folds. "
+            f"common-support markets: {coverage}; need at least "
+            f"train+test={run.train_size + run.test_size}."
+        )
+
+    lines = [
+        "source  fold  cutoff  train_n  train_roi  test_n  test_pnl  test_roi  "
+        "train_start  train_end  test_start  test_end"
+    ]
+    for row in run.folds:
+        lines.append(
+            f"{row.source_kind:<8} {row.fold:>4}  {row.selected_cutoff:>4}s  "
+            f"{row.train_markets:>7}  {row.train_roi:>9.1%}  {row.test_markets:>6}  "
+            f"{row.test_pnl:>8.2f}  {row.test_roi:>8.1%}  "
+            f"{row.train_start_ts:>11}  {row.train_end_ts:>9}  "
+            f"{row.test_start_ts:>10}  {row.test_end_ts:>8}"
+        )
+    for source in ("official", "proxy"):
+        source_folds = [row for row in run.folds if row.source_kind == source]
+        if not source_folds:
+            continue
+        spent = sum(row.test_spent for row in source_folds)
+        pnl = sum(row.test_pnl for row in source_folds)
+        tests = sum(row.test_markets for row in source_folds)
+        lines.append(
+            f"OOS summary {source}: folds={len(source_folds)}, markets={tests}, "
+            f"pnl={pnl:.2f}, roi={pnl / spent:.1%}."
+        )
+    lines.append(
+        "Method: fixed rolling training window, non-overlapping test folds, cutoff selected "
+        "only on prior outcomes, complete-case support across candidate cutoffs."
+    )
+    lines.append(f"Common-support markets before splitting: {coverage}.")
     return "\n".join(lines)
 

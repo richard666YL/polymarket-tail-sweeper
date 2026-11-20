@@ -9,9 +9,11 @@ from tailsweep.backtest import (
     format_eligibility_report,
     format_latency_sweep,
     format_report,
+    format_walk_forward,
     run_backtest,
     run_backtest_detailed,
     run_latency_sweep,
+    run_walk_forward,
     summarize_results,
 )
 from tailsweep.domain import Market
@@ -258,6 +260,60 @@ class StatisticalReportTests(unittest.TestCase):
             summarize_results(
                 [self._result("a", 1, True)], bootstrap_block_size=0
             )
+
+
+class WalkForwardTests(unittest.TestCase):
+    @staticmethod
+    def _result(start_ts: int, cutoff: int, pnl: float) -> Result:
+        return Result(
+            slug=f"market-{start_ts}",
+            market_start_ts=start_ts,
+            cutoff=cutoff,
+            source_kind="official",
+            side="Up",
+            won=pnl > 0,
+            shares=25 + pnl,
+            spent=25,
+            pnl=pnl,
+            average_price=0.5,
+            fully_filled=True,
+            execution_latency_ms=0,
+        )
+
+    def test_selects_cutoff_on_past_and_scores_future_fold(self) -> None:
+        results: list[Result] = []
+        for index in range(6):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, 5 if index < 4 else -5))
+            results.append(self._result(start_ts, 60, 1))
+
+        run = run_walk_forward(results, [60, 10], train_size=4, test_size=2)
+
+        self.assertEqual(len(run.folds), 1)
+        fold = run.folds[0]
+        self.assertEqual(fold.selected_cutoff, 10)
+        self.assertAlmostEqual(fold.train_roi, 0.20)
+        self.assertAlmostEqual(fold.test_roi, -0.20)
+        self.assertLess(fold.train_end_ts, fold.test_start_ts)
+        self.assertEqual(run.coverage[0].common_markets, 6)
+        self.assertEqual(run.coverage[1].common_markets, 0)
+
+        report = format_walk_forward(run)
+        self.assertIn("OOS summary official", report)
+        self.assertIn("complete-case support", report)
+
+    def test_reports_insufficient_history_without_fabricating_folds(self) -> None:
+        results = [self._result(1_000 + index * 300, 60, 1) for index in range(6)]
+        run = run_walk_forward(results, [60], train_size=5, test_size=2)
+
+        self.assertEqual(run.folds, [])
+        self.assertIn("No eligible walk-forward folds", format_walk_forward(run))
+
+    def test_rejects_invalid_walk_forward_windows(self) -> None:
+        with self.assertRaises(ValueError):
+            run_walk_forward([], [60], train_size=0, test_size=1)
+        with self.assertRaises(ValueError):
+            run_walk_forward([], [], train_size=1, test_size=1)
 
 
 if __name__ == "__main__":

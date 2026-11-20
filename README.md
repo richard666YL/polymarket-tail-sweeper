@@ -75,6 +75,23 @@ tailsweep latency-sweep --bootstrap-block-size 12 --bootstrap-samples 10000
 
 默认区块长度为 `1`，等价于此前的独立市场 bootstrap。对于五分钟市场，`12` 代表约一小时的连续区块；它只是预先指定的敏感性情景，不是从现有结果中调出的“最佳”参数。正式研究应并列报告例如 `1 / 3 / 6 / 12` 的结果，并说明区块 bootstrap 仍不能消除长期非平稳性或数据缺失偏差。
 
+## Walk-forward 样本外评估
+
+全样本比较 cutoff 后再汇报同一批数据的最佳结果会产生数据窥探。`walk-forward` 使用固定长度的滚动训练窗，只根据过去市场的 aggregate ROI 选择 cutoff，再把选择冻结并评估紧接着的非重叠测试窗：
+
+```bash
+tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
+  --train-markets 120 --test-markets 24
+```
+
+- `official` 与 `proxy` 分开运行，禁止混合选择参数；
+- 每个参考源先保留所有候选 cutoff 都有结果的 complete-case 市场，避免候选间样本不同；
+- 每折用此前 `train-markets` 个完整市场选取训练 ROI 最高的 cutoff，平局时确定性地选择较小 cutoff；
+- 随后的 `test-markets` 个市场只用于一次样本外计分，各测试折互不重叠；训练窗随后向前滚动一个测试窗；
+- 报告给出每折训练/测试时间边界、选择的 cutoff，以及合并后的样本外 PnL/ROI。
+
+若共同样本不足 `train + test`，命令只报告实际覆盖数并明确显示没有可用折，不生成或填补实验结果。训练/测试长度和候选 cutoff 应在查看样本外表现前预先确定；walk-forward 能减少参数选择泄漏，但不能消除市场制度变化、缺失数据或多重研究假设带来的偏差。
+
 ## 延迟敏感性
 
 `--latency-ms` 模拟从信号形成到订单能够触达盘口的固定延迟，默认值为 `0`。即使延迟为零，执行也只会选择信号时刻或之后收到的第一份盘口，从而保持时间上的因果顺序。
@@ -115,5 +132,5 @@ tailsweep latency-sweep --cutoffs 60,30,10 --latencies-ms 0,250,500,1000 \
 - `reference_ticks`：官方或代理 TWAP。
 - `book_ticks`：每个 outcome 的盘口快照与完整 bids/asks。
 
-下一阶段是在收集至少数百个市场后，用 walk-forward 校准模型替代当前的简单方向规则，并加入延迟、成交失败率和信号阈值。
+下一阶段是在收集至少数百个真实市场后，把信号阈值纳入预先声明的 walk-forward 候选集，并为样本外结果生成稳定的图表与研究附录。
 

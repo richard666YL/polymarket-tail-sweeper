@@ -12,8 +12,10 @@ from .backtest import (
     format_eligibility_report,
     format_latency_sweep,
     format_report,
+    format_walk_forward,
     run_backtest_detailed,
     run_latency_sweep,
+    run_walk_forward,
 )
 from .collector import collect
 from .config import load_settings
@@ -47,6 +49,14 @@ def _parser() -> argparse.ArgumentParser:
     latency_sweep.add_argument("--bootstrap-samples", type=int, default=5_000)
     latency_sweep.add_argument("--bootstrap-block-size", type=int, default=1)
     latency_sweep.add_argument("--seed", type=int, default=1729)
+    walk_forward = sub.add_parser(
+        "walk-forward", help="rolling out-of-sample cutoff evaluation"
+    )
+    walk_forward.add_argument("--cutoffs", default="60,30,10")
+    walk_forward.add_argument("--stake", type=float, default=25.0)
+    walk_forward.add_argument("--latency-ms", type=int, default=0)
+    walk_forward.add_argument("--train-markets", type=int, default=120)
+    walk_forward.add_argument("--test-markets", type=int, default=24)
     return parser
 
 
@@ -126,6 +136,30 @@ def main() -> None:
                     bootstrap_samples=args.bootstrap_samples,
                     bootstrap_block_size=args.bootstrap_block_size,
                     seed=args.seed,
+                )
+            )
+        )
+    elif args.command == "walk-forward":
+        cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
+        if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):
+            raise SystemExit("cutoffs must be between 1 and 299 seconds")
+        if args.latency_ms < 0:
+            raise SystemExit("--latency-ms must be non-negative")
+        if args.train_markets <= 0 or args.test_markets <= 0:
+            raise SystemExit("train and test market counts must be positive")
+        results = run_backtest_detailed(
+            settings.db_path,
+            cutoffs,
+            args.stake,
+            execution_latency_ms=args.latency_ms,
+        ).results
+        print(
+            format_walk_forward(
+                run_walk_forward(
+                    results,
+                    cutoffs,
+                    train_size=args.train_markets,
+                    test_size=args.test_markets,
                 )
             )
         )
