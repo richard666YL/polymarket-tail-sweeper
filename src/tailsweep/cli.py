@@ -43,6 +43,8 @@ def _parser() -> argparse.ArgumentParser:
     latency_sweep.add_argument("--cutoffs", default="60,30,10")
     latency_sweep.add_argument("--stake", type=float, default=25.0)
     latency_sweep.add_argument("--latencies-ms", default="0,250,500,1000")
+    latency_sweep.add_argument("--bootstrap-samples", type=int, default=5_000)
+    latency_sweep.add_argument("--seed", type=int, default=1729)
     return parser
 
 
@@ -103,9 +105,18 @@ def main() -> None:
         latencies = [int(x.strip()) for x in args.latencies_ms.split(",") if x.strip()]
         if not latencies or any(x < 0 for x in latencies):
             raise SystemExit("latencies must be non-negative integers")
+        if args.bootstrap_samples <= 0:
+            raise SystemExit("--bootstrap-samples must be positive")
         print(
             format_latency_sweep(
-                run_latency_sweep(settings.db_path, cutoffs, args.stake, latencies)
+                run_latency_sweep(
+                    settings.db_path,
+                    cutoffs,
+                    args.stake,
+                    latencies,
+                    bootstrap_samples=args.bootstrap_samples,
+                    seed=args.seed,
+                )
             )
         )
 

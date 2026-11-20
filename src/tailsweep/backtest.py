@@ -68,6 +68,12 @@ class LatencySweepRow:
     spent: float
     pnl: float
     roi: float | None
+    baseline_latency_ms: int
+    roi_delta: float | None
+    roi_delta_ci_low: float | None
+    roi_delta_ci_high: float | None
+    bootstrap_samples: int
+    seed: int
 
 
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
@@ -205,6 +211,9 @@ def run_latency_sweep(
     cutoffs: list[int],
     stake: float,
     latencies_ms: list[int],
+    *,
+    bootstrap_samples: int = 5_000,
+    seed: int = 1729,
 ) -> list[LatencySweepRow]:
     """Compare latencies on the same eligible market slugs within each result group."""
     latencies = sorted(set(latencies_ms))
@@ -212,7 +221,10 @@ def run_latency_sweep(
         raise ValueError("latencies_ms must not be empty")
     if any(latency < 0 for latency in latencies):
         raise ValueError("latencies_ms must be non-negative")
+    if bootstrap_samples <= 0:
+        raise ValueError("bootstrap_samples must be positive")
 
+    baseline_latency = latencies[0]
     runs = {
         latency: run_backtest_detailed(
             path, cutoffs, stake, execution_latency_ms=latency
@@ -233,10 +245,28 @@ def run_latency_sweep(
             common_slugs = set.intersection(
                 *(set(results) for results in by_latency.values())
             )
+            ordered_slugs = sorted(common_slugs)
+            baseline_results = [
+                by_latency[baseline_latency][slug] for slug in ordered_slugs
+            ]
+            baseline_spent = sum(result.spent for result in baseline_results)
+            baseline_pnl = sum(result.pnl for result in baseline_results)
+            baseline_roi = baseline_pnl / baseline_spent if baseline_spent else None
             for latency in latencies:
-                common_results = [by_latency[latency][slug] for slug in sorted(common_slugs)]
+                common_results = [by_latency[latency][slug] for slug in ordered_slugs]
                 spent = sum(result.spent for result in common_results)
                 pnl = sum(result.pnl for result in common_results)
+                roi = pnl / spent if spent else None
+                if roi is None or baseline_roi is None:
+                    roi_delta = ci_low = ci_high = None
+                else:
+                    roi_delta = roi - baseline_roi
+                    ci_low, ci_high = _paired_bootstrap_roi_delta(
+                        common_results,
+                        baseline_results,
+                        samples=bootstrap_samples,
+                        seed=f"{seed}:{source}:{cutoff}:{latency}:latency-delta",
+                    )
                 rows.append(
                     LatencySweepRow(
                         source_kind=source,
@@ -246,7 +276,13 @@ def run_latency_sweep(
                         common_markets=len(common_slugs),
                         spent=spent,
                         pnl=pnl,
-                        roi=pnl / spent if spent else None,
+                        roi=roi,
+                        baseline_latency_ms=baseline_latency,
+                        roi_delta=roi_delta,
+                        roi_delta_ci_low=ci_low,
+                        roi_delta_ci_high=ci_high,
+                        bootstrap_samples=bootstrap_samples,
+                        seed=seed,
                     )
                 )
     return rows
@@ -274,6 +310,25 @@ def _bootstrap_roi(
     rois.sort()
     tail = (1 - confidence) / 2
     return _percentile(rois, tail), _percentile(rois, 1 - tail)
+
+
+def _paired_bootstrap_roi_delta(
+    current: list[Result], baseline: list[Result], *, samples: int, seed: str
+) -> tuple[float, float]:
+    """Paired percentile interval for aggregate ROI difference on aligned markets."""
+    if len(current) != len(baseline) or not current:
+        raise ValueError("paired bootstrap requires equal non-empty samples")
+    rng = random.Random(seed)
+    deltas: list[float] = []
+    for _ in range(samples):
+        indices = [rng.randrange(len(current)) for _ in current]
+        current_spent = sum(current[index].spent for index in indices)
+        baseline_spent = sum(baseline[index].spent for index in indices)
+        current_roi = sum(current[index].pnl for index in indices) / current_spent
+        baseline_roi = sum(baseline[index].pnl for index in indices) / baseline_spent
+        deltas.append(current_roi - baseline_roi)
+    deltas.sort()
+    return _percentile(deltas, 0.025), _percentile(deltas, 0.975)
 
 
 def summarize_results(
@@ -371,18 +426,40 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
 def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
     """Format a paired common-support latency sensitivity table."""
     lines = [
-        "source  cutoff  latency  eligible  common  common_pnl  common_roi"
+        "source  cutoff  latency  eligible  common  common_pnl  common_roi  "
+        "delta_vs_base          delta_95%_ci"
     ]
     for row in rows:
         roi = f"{row.roi:>10.1%}" if row.roi is not None else f"{'n/a':>10}"
+        delta = (
+            f"{row.roi_delta:>13.1%}" if row.roi_delta is not None else f"{'n/a':>13}"
+        )
+        delta_ci = (
+            f"[{row.roi_delta_ci_low:>7.1%}, {row.roi_delta_ci_high:>7.1%}]"
+            if row.roi_delta_ci_low is not None and row.roi_delta_ci_high is not None
+            else "[    n/a,     n/a]"
+        )
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.latency_ms:>6}ms  "
             f"{row.eligible_at_latency:>8}  {row.common_markets:>6}  "
-            f"{row.pnl:>10.2f}  {roi}"
+            f"{row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}"
         )
     lines.append(
         "Common support: PnL/ROI use only market slugs eligible at every requested latency; "
         "eligible is scenario-specific."
     )
+    if any(0 < row.common_markets < 20 for row in rows):
+        lines.append(
+            "Exploratory warning: common-support groups with fewer than 20 markets are too "
+            "small for a stable latency-effect claim."
+        )
+    if rows:
+        baselines = sorted({row.baseline_latency_ms for row in rows})
+        samples = sorted({row.bootstrap_samples for row in rows})
+        seeds = sorted({row.seed for row in rows})
+        lines.append(
+            "Paired ROI delta bootstrap: baseline_ms="
+            f"{baselines}, samples={samples}, seeds={seeds}; resampling unit=market slug."
+        )
     return "\n".join(lines)
 

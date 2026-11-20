@@ -75,12 +75,15 @@ tailsweep backtest --cutoffs 60,30,10 --latency-ms 250
 报告会打印实际使用的延迟和 2 秒最大等待窗口。多延迟敏感性可一次运行：
 
 ```bash
-tailsweep latency-sweep --cutoffs 60,30,10 --latencies-ms 0,250,500,1000
+tailsweep latency-sweep --cutoffs 60,30,10 --latencies-ms 0,250,500,1000 \
+  --bootstrap-samples 5000 --seed 1729
 ```
 
 不同延迟可能因盘口覆盖差异纳入不同市场，直接比较各自 ROI 会混合延迟效应与样本变化。`latency-sweep` 因此在每个参考源和 cutoff 内先取所有延迟均可成交的市场 slug 交集，再只用这批共同样本计算 `common_pnl` 和 `common_roi`；同时保留每个情景原本的 `eligible` 数量，展示共同样本筛选造成的样本损失。
 
-该表是配对的 paper-trading 延迟敏感性分析，不包含真实成交，也不对共同样本之外的市场进行插值。共同样本为零时 ROI 会显示 `n/a`，不能据此作盈利能力结论。
+表中的 `delta_vs_base` 是当前延迟的共同样本 ROI 减去最小延迟的共同样本 ROI。95% 区间使用配对 percentile bootstrap：每次按市场 slug 重采样，并让当前延迟与基准延迟使用完全相同的抽样索引，从而保留同一市场两种执行情景之间的相关性。默认 5,000 次、随机种子 `1729`，参数会打印在报告中以便复现。
+
+该表是配对的 paper-trading 延迟敏感性分析，不包含真实成交，也不对共同样本之外的市场进行插值。共同样本为零时 ROI 和差值区间会显示 `n/a`；共同市场少于 20 个时仍应视为探索性结果，不能据此作盈利能力或延迟效应稳定性的结论。
 
 ## 数据完整性与样本纳入
 

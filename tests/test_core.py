@@ -139,15 +139,32 @@ class BacktestTests(unittest.TestCase):
             self.assertAlmostEqual(delayed.results[0].average_price, 0.80)
             self.assertEqual(delayed.results[0].execution_latency_ms, 200)
 
-            sweep = run_latency_sweep(path, [60], 25, [200, 0, 200])
+            sweep = run_latency_sweep(
+                path, [60], 25, [200, 0, 200], bootstrap_samples=100, seed=42
+            )
+            repeated = run_latency_sweep(
+                path, [60], 25, [0, 200], bootstrap_samples=100, seed=42
+            )
+            self.assertEqual(sweep, repeated)
             official_sweep = [row for row in sweep if row.source_kind == "official"]
             self.assertEqual([row.latency_ms for row in official_sweep], [0, 200])
             self.assertTrue(all(row.common_markets == 1 for row in official_sweep))
             self.assertTrue(all(row.eligible_at_latency == 1 for row in official_sweep))
             self.assertGreater(official_sweep[0].roi, official_sweep[1].roi)
+            self.assertEqual(official_sweep[0].roi_delta, 0)
+            self.assertLess(official_sweep[1].roi_delta, 0)
+            self.assertAlmostEqual(
+                official_sweep[1].roi_delta_ci_low, official_sweep[1].roi_delta
+            )
+            self.assertAlmostEqual(
+                official_sweep[1].roi_delta_ci_high, official_sweep[1].roi_delta
+            )
             sweep_report = format_latency_sweep(sweep)
             self.assertIn("common_roi", sweep_report)
+            self.assertIn("delta_95%_ci", sweep_report)
             self.assertIn("Common support", sweep_report)
+            self.assertIn("Exploratory warning", sweep_report)
+            self.assertIn("samples=[100]", sweep_report)
 
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):
@@ -156,6 +173,12 @@ class BacktestTests(unittest.TestCase):
     def test_rejects_empty_latency_sweep(self) -> None:
         with self.assertRaises(ValueError):
             run_latency_sweep(Path("unused.db"), [60], 25, [])
+
+    def test_rejects_invalid_latency_bootstrap_configuration(self) -> None:
+        with self.assertRaises(ValueError):
+            run_latency_sweep(
+                Path("unused.db"), [60], 25, [0, 200], bootstrap_samples=0
+            )
 
 
 class StatisticalReportTests(unittest.TestCase):
