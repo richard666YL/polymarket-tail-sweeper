@@ -35,6 +35,7 @@ def _parser() -> argparse.ArgumentParser:
     backtest.add_argument("--cutoffs", default="60,30,10")
     backtest.add_argument("--stake", type=float, default=25.0)
     backtest.add_argument("--bootstrap-samples", type=int, default=5_000)
+    backtest.add_argument("--bootstrap-block-size", type=int, default=1)
     backtest.add_argument("--seed", type=int, default=1729)
     backtest.add_argument("--latency-ms", type=int, default=0)
     latency_sweep = sub.add_parser(
@@ -44,6 +45,7 @@ def _parser() -> argparse.ArgumentParser:
     latency_sweep.add_argument("--stake", type=float, default=25.0)
     latency_sweep.add_argument("--latencies-ms", default="0,250,500,1000")
     latency_sweep.add_argument("--bootstrap-samples", type=int, default=5_000)
+    latency_sweep.add_argument("--bootstrap-block-size", type=int, default=1)
     latency_sweep.add_argument("--seed", type=int, default=1729)
     return parser
 
@@ -83,6 +85,8 @@ def main() -> None:
             raise SystemExit("cutoffs must be between 1 and 299 seconds")
         if args.bootstrap_samples <= 0:
             raise SystemExit("--bootstrap-samples must be positive")
+        if args.bootstrap_block_size <= 0:
+            raise SystemExit("--bootstrap-block-size must be positive")
         if args.latency_ms < 0:
             raise SystemExit("--latency-ms must be non-negative")
         run = run_backtest_detailed(
@@ -93,7 +97,10 @@ def main() -> None:
         )
         print(
             format_report(
-                run.results, bootstrap_samples=args.bootstrap_samples, seed=args.seed
+                run.results,
+                bootstrap_samples=args.bootstrap_samples,
+                bootstrap_block_size=args.bootstrap_block_size,
+                seed=args.seed,
             )
         )
         print()
@@ -107,6 +114,8 @@ def main() -> None:
             raise SystemExit("latencies must be non-negative integers")
         if args.bootstrap_samples <= 0:
             raise SystemExit("--bootstrap-samples must be positive")
+        if args.bootstrap_block_size <= 0:
+            raise SystemExit("--bootstrap-block-size must be positive")
         print(
             format_latency_sweep(
                 run_latency_sweep(
@@ -115,6 +124,7 @@ def main() -> None:
                     args.stake,
                     latencies,
                     bootstrap_samples=args.bootstrap_samples,
+                    bootstrap_block_size=args.bootstrap_block_size,
                     seed=args.seed,
                 )
             )

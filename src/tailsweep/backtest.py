@@ -14,6 +14,7 @@ MAX_EXECUTION_WAIT_MS = 2_000
 @dataclass(frozen=True)
 class Result:
     slug: str
+    market_start_ts: int
     cutoff: int
     source_kind: str
     side: str
@@ -73,6 +74,7 @@ class LatencySweepRow:
     roi_delta_ci_low: float | None
     roi_delta_ci_high: float | None
     bootstrap_samples: int
+    bootstrap_block_size: int
     seed: int
 
 
@@ -169,6 +171,7 @@ def run_backtest_detailed(
                     results.append(
                         Result(
                             slug=market["event_slug"],
+                            market_start_ts=market["start_ts"],
                             cutoff=cutoff,
                             source_kind=source,
                             side=side,
@@ -213,6 +216,7 @@ def run_latency_sweep(
     latencies_ms: list[int],
     *,
     bootstrap_samples: int = 5_000,
+    bootstrap_block_size: int = 1,
     seed: int = 1729,
 ) -> list[LatencySweepRow]:
     """Compare latencies on the same eligible market slugs within each result group."""
@@ -223,6 +227,8 @@ def run_latency_sweep(
         raise ValueError("latencies_ms must be non-negative")
     if bootstrap_samples <= 0:
         raise ValueError("bootstrap_samples must be positive")
+    if bootstrap_block_size <= 0:
+        raise ValueError("bootstrap_block_size must be positive")
 
     baseline_latency = latencies[0]
     runs = {
@@ -245,7 +251,10 @@ def run_latency_sweep(
             common_slugs = set.intersection(
                 *(set(results) for results in by_latency.values())
             )
-            ordered_slugs = sorted(common_slugs)
+            ordered_slugs = sorted(
+                common_slugs,
+                key=lambda slug: by_latency[baseline_latency][slug].market_start_ts,
+            )
             baseline_results = [
                 by_latency[baseline_latency][slug] for slug in ordered_slugs
             ]
@@ -265,6 +274,7 @@ def run_latency_sweep(
                         common_results,
                         baseline_results,
                         samples=bootstrap_samples,
+                        block_size=bootstrap_block_size,
                         seed=f"{seed}:{source}:{cutoff}:{latency}:latency-delta",
                     )
                 rows.append(
@@ -282,6 +292,7 @@ def run_latency_sweep(
                         roi_delta_ci_low=ci_low,
                         roi_delta_ci_high=ci_high,
                         bootstrap_samples=bootstrap_samples,
+                        bootstrap_block_size=bootstrap_block_size,
                         seed=seed,
                     )
                 )
@@ -297,14 +308,25 @@ def _percentile(values: list[float], probability: float) -> float:
     return values[lower] * (1 - weight) + values[upper] * weight
 
 
+def _resample_indices(
+    sample_size: int, block_size: int, rng: random.Random
+) -> list[int]:
+    """Circular moving-block indices, truncated to the original sample size."""
+    indices: list[int] = []
+    while len(indices) < sample_size:
+        start = rng.randrange(sample_size)
+        indices.extend((start + offset) % sample_size for offset in range(block_size))
+    return indices[:sample_size]
+
+
 def _bootstrap_roi(
-    rows: list[Result], *, samples: int, confidence: float, seed: str
+    rows: list[Result], *, samples: int, confidence: float, block_size: int, seed: str
 ) -> tuple[float, float]:
     """Percentile bootstrap interval for aggregate ROI, resampling whole trades."""
     rng = random.Random(seed)
     rois: list[float] = []
     for _ in range(samples):
-        draw = [rows[rng.randrange(len(rows))] for _ in rows]
+        draw = [rows[index] for index in _resample_indices(len(rows), block_size, rng)]
         spent = sum(row.spent for row in draw)
         rois.append(sum(row.pnl for row in draw) / spent)
     rois.sort()
@@ -313,7 +335,12 @@ def _bootstrap_roi(
 
 
 def _paired_bootstrap_roi_delta(
-    current: list[Result], baseline: list[Result], *, samples: int, seed: str
+    current: list[Result],
+    baseline: list[Result],
+    *,
+    samples: int,
+    block_size: int,
+    seed: str,
 ) -> tuple[float, float]:
     """Paired percentile interval for aggregate ROI difference on aligned markets."""
     if len(current) != len(baseline) or not current:
@@ -321,7 +348,7 @@ def _paired_bootstrap_roi_delta(
     rng = random.Random(seed)
     deltas: list[float] = []
     for _ in range(samples):
-        indices = [rng.randrange(len(current)) for _ in current]
+        indices = _resample_indices(len(current), block_size, rng)
         current_spent = sum(current[index].spent for index in indices)
         baseline_spent = sum(baseline[index].spent for index in indices)
         current_roi = sum(current[index].pnl for index in indices) / current_spent
@@ -335,27 +362,36 @@ def summarize_results(
     results: list[Result],
     *,
     bootstrap_samples: int = 5_000,
+    bootstrap_block_size: int = 1,
     confidence: float = 0.95,
     seed: int = 1729,
 ) -> list[Summary]:
     """Aggregate each source/cutoff group with a deterministic trade-level bootstrap."""
     if bootstrap_samples <= 0:
         raise ValueError("bootstrap_samples must be positive")
+    if bootstrap_block_size <= 0:
+        raise ValueError("bootstrap_block_size must be positive")
     if not 0 < confidence < 1:
         raise ValueError("confidence must be between 0 and 1")
 
     summaries: list[Summary] = []
     keys = sorted({(row.source_kind, row.cutoff) for row in results})
     for source, cutoff in keys:
-        rows = [
-            row for row in results if row.source_kind == source and row.cutoff == cutoff
-        ]
+        rows = sorted(
+            (
+                row
+                for row in results
+                if row.source_kind == source and row.cutoff == cutoff
+            ),
+            key=lambda row: row.market_start_ts,
+        )
         spent = sum(row.spent for row in rows)
         pnl = sum(row.pnl for row in rows)
         low, high = _bootstrap_roi(
             rows,
             samples=bootstrap_samples,
             confidence=confidence,
+            block_size=bootstrap_block_size,
             seed=f"{seed}:{source}:{cutoff}",
         )
         summaries.append(
@@ -375,12 +411,20 @@ def summarize_results(
 
 
 def format_report(
-    results: list[Result], *, bootstrap_samples: int = 5_000, seed: int = 1729
+    results: list[Result],
+    *,
+    bootstrap_samples: int = 5_000,
+    bootstrap_block_size: int = 1,
+    seed: int = 1729,
 ) -> str:
     if not results:
         return "No eligible resolved markets yet. Collect more markets and refresh their outcomes."
     summaries = summarize_results(
-        results, bootstrap_samples=bootstrap_samples, confidence=0.95, seed=seed
+        results,
+        bootstrap_samples=bootstrap_samples,
+        bootstrap_block_size=bootstrap_block_size,
+        confidence=0.95,
+        seed=seed,
     )
     lines = ["source  cutoff  trades  win_rate  pnl_usdc      roi       roi_95%_ci"]
     for row in summaries:
@@ -395,8 +439,8 @@ def format_report(
             "a stability claim."
         )
     lines.append(
-        f"ROI intervals: trade-level percentile bootstrap, 95%, samples={bootstrap_samples}, "
-        f"seed={seed}."
+        f"ROI intervals: circular moving-block percentile bootstrap, 95%, "
+        f"samples={bootstrap_samples}, block_size={bootstrap_block_size}, seed={seed}."
     )
     latency_values = sorted({row.execution_latency_ms for row in results})
     lines.append(
@@ -456,10 +500,12 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
     if rows:
         baselines = sorted({row.baseline_latency_ms for row in rows})
         samples = sorted({row.bootstrap_samples for row in rows})
+        block_sizes = sorted({row.bootstrap_block_size for row in rows})
         seeds = sorted({row.seed for row in rows})
         lines.append(
             "Paired ROI delta bootstrap: baseline_ms="
-            f"{baselines}, samples={samples}, seeds={seeds}; resampling unit=market slug."
+            f"{baselines}, samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
+            "ordered resampling unit=market slug."
         )
     return "\n".join(lines)
 

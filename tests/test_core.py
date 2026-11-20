@@ -140,10 +140,22 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(delayed.results[0].execution_latency_ms, 200)
 
             sweep = run_latency_sweep(
-                path, [60], 25, [200, 0, 200], bootstrap_samples=100, seed=42
+                path,
+                [60],
+                25,
+                [200, 0, 200],
+                bootstrap_samples=100,
+                bootstrap_block_size=2,
+                seed=42,
             )
             repeated = run_latency_sweep(
-                path, [60], 25, [0, 200], bootstrap_samples=100, seed=42
+                path,
+                [60],
+                25,
+                [0, 200],
+                bootstrap_samples=100,
+                bootstrap_block_size=2,
+                seed=42,
             )
             self.assertEqual(sweep, repeated)
             official_sweep = [row for row in sweep if row.source_kind == "official"]
@@ -165,6 +177,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("Common support", sweep_report)
             self.assertIn("Exploratory warning", sweep_report)
             self.assertIn("samples=[100]", sweep_report)
+            self.assertIn("block_sizes=[2]", sweep_report)
 
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):
@@ -179,6 +192,14 @@ class BacktestTests(unittest.TestCase):
             run_latency_sweep(
                 Path("unused.db"), [60], 25, [0, 200], bootstrap_samples=0
             )
+        with self.assertRaises(ValueError):
+            run_latency_sweep(
+                Path("unused.db"),
+                [60],
+                25,
+                [0, 200],
+                bootstrap_block_size=0,
+            )
 
 
 class StatisticalReportTests(unittest.TestCase):
@@ -186,6 +207,7 @@ class StatisticalReportTests(unittest.TestCase):
     def _result(slug: str, pnl: float, won: bool) -> Result:
         return Result(
             slug=slug,
+            market_start_ts=0,
             cutoff=60,
             source_kind="official",
             side="Up",
@@ -208,21 +230,34 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertLessEqual(first.roi_ci_low, first.roi)
         self.assertGreaterEqual(first.roi_ci_high, first.roi)
 
+        blocked = summarize_results(
+            results, bootstrap_samples=100, bootstrap_block_size=2, seed=42
+        )[0]
+        self.assertAlmostEqual(blocked.roi_ci_low, blocked.roi)
+        self.assertAlmostEqual(blocked.roi_ci_high, blocked.roi)
+
     def test_report_labels_method_and_small_samples(self) -> None:
         report = format_report(
             [self._result("a", 10, True), self._result("b", -5, False)],
             bootstrap_samples=100,
+            bootstrap_block_size=2,
             seed=42,
         )
 
         self.assertIn("roi_95%_ci", report)
         self.assertIn("Exploratory warning", report)
-        self.assertIn("samples=100, seed=42", report)
+        self.assertIn("samples=100", report)
+        self.assertIn("seed=42", report)
+        self.assertIn("block_size=2", report)
         self.assertIn("latency_ms=[0]", report)
 
     def test_rejects_invalid_bootstrap_configuration(self) -> None:
         with self.assertRaises(ValueError):
             summarize_results([self._result("a", 1, True)], bootstrap_samples=0)
+        with self.assertRaises(ValueError):
+            summarize_results(
+                [self._result("a", 1, True)], bootstrap_block_size=0
+            )
 
 
 if __name__ == "__main__":

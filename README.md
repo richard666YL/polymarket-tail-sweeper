@@ -62,7 +62,18 @@ CHAINLINK_API_KEY=...
 tailsweep backtest --bootstrap-samples 10000 --seed 20261119
 ```
 
-固定种子使相同数据库、参数和代码得到相同区间。少于 20 笔交易的分组会明确标记为 exploratory；bootstrap 区间只刻画已采样市场的抽样不确定性，不修正市场选择偏差、时间依赖、代理 TWAP 误差或策略调参造成的数据窥探。因此，在积累足够真实市场之前，输出不能解释为已验证的获利能力，也不会在仓库中伪造示例实验结果。
+固定种子使相同数据库、参数和代码得到相同区间。少于 20 笔交易的分组会明确标记为 exploratory；bootstrap 区间只刻画已采样市场的抽样不确定性，不修正市场选择偏差、代理 TWAP 误差或策略调参造成的数据窥探。因此，在积累足够真实市场之前，输出不能解释为已验证的获利能力，也不会在仓库中伪造示例实验结果。
+
+### 连续市场的时间依赖
+
+BTC 五分钟市场可能在同一波行情中连续盈利或亏损，逐笔独立重采样会低估这种序列相关性。`--bootstrap-block-size` 提供圆形移动区块 bootstrap：先按市场开始时间排序，再随机抽取连续市场区块，区块越过样本末尾时从开头循环，最后截断到原样本长度。该方法同时用于普通 ROI 区间和延迟差值的配对区间。
+
+```bash
+tailsweep backtest --bootstrap-block-size 12 --bootstrap-samples 10000
+tailsweep latency-sweep --bootstrap-block-size 12 --bootstrap-samples 10000
+```
+
+默认区块长度为 `1`，等价于此前的独立市场 bootstrap。对于五分钟市场，`12` 代表约一小时的连续区块；它只是预先指定的敏感性情景，不是从现有结果中调出的“最佳”参数。正式研究应并列报告例如 `1 / 3 / 6 / 12` 的结果，并说明区块 bootstrap 仍不能消除长期非平稳性或数据缺失偏差。
 
 ## 延迟敏感性
 
@@ -76,7 +87,7 @@ tailsweep backtest --cutoffs 60,30,10 --latency-ms 250
 
 ```bash
 tailsweep latency-sweep --cutoffs 60,30,10 --latencies-ms 0,250,500,1000 \
-  --bootstrap-samples 5000 --seed 1729
+  --bootstrap-samples 5000 --bootstrap-block-size 12 --seed 1729
 ```
 
 不同延迟可能因盘口覆盖差异纳入不同市场，直接比较各自 ROI 会混合延迟效应与样本变化。`latency-sweep` 因此在每个参考源和 cutoff 内先取所有延迟均可成交的市场 slug 交集，再只用这批共同样本计算 `common_pnl` 和 `common_roi`；同时保留每个情景原本的 `eligible` 数量，展示共同样本筛选造成的样本损失。
