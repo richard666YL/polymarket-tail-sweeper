@@ -81,16 +81,19 @@ tailsweep latency-sweep --bootstrap-block-size 12 --bootstrap-samples 10000
 
 ```bash
 tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
-  --train-markets 120 --test-markets 24
+  --train-markets 120 --test-markets 24 \
+  --bootstrap-samples 5000 --bootstrap-block-size 12 --seed 1729
 ```
 
 - `official` 与 `proxy` 分开运行，禁止混合选择参数；
 - 每个参考源先保留所有候选 cutoff 都有结果的 complete-case 市场，避免候选间样本不同；
 - 每折用此前 `train-markets` 个完整市场选取训练 ROI 最高的 cutoff，平局时确定性地选择较小 cutoff；
 - 随后的 `test-markets` 个市场只用于一次样本外计分，各测试折互不重叠；训练窗随后向前滚动一个测试窗；
-- 报告给出每折训练/测试时间边界、选择的 cutoff，以及合并后的样本外 PnL/ROI。
+- 报告给出每折训练/测试时间边界、选择的 cutoff、各 cutoff 被选次数，以及合并后的样本外 PnL/ROI 和 95% 区间。
 
-若共同样本不足 `train + test`，命令只报告实际覆盖数并明确显示没有可用折，不生成或填补实验结果。训练/测试长度和候选 cutoff 应在查看样本外表现前预先确定；walk-forward 能减少参数选择泄漏，但不能消除市场制度变化、缺失数据或多重研究假设带来的偏差。
+样本外 ROI 区间只对各非重叠测试折实际执行的市场按时间排序，并使用与主回测相同的圆形移动区块 bootstrap；训练市场不会混入区间。该区间以每折已经选定的 cutoff 为条件，不在每次 bootstrap 中重新执行参数选择，因此刻画的是已实现样本外路径的不确定性，而不是完整的模型选择不确定性。cutoff 选择次数用于检查参数是否在不同训练窗中频繁跳变。
+
+若共同样本不足 `train + test`，命令只报告实际覆盖数并明确显示没有可用折，不生成或填补实验结果。少于 20 个样本外市场会标记为探索性。训练/测试长度、候选 cutoff 和 bootstrap 区块长度应在查看样本外表现前预先确定；walk-forward 能减少参数选择泄漏，但不能消除市场制度变化、缺失数据或多重研究假设带来的偏差。
 
 ## 延迟敏感性
 

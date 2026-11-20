@@ -287,7 +287,25 @@ class WalkForwardTests(unittest.TestCase):
             results.append(self._result(start_ts, 10, 5 if index < 4 else -5))
             results.append(self._result(start_ts, 60, 1))
 
-        run = run_walk_forward(results, [60, 10], train_size=4, test_size=2)
+        run = run_walk_forward(
+            results,
+            [60, 10],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=100,
+            bootstrap_block_size=2,
+            seed=42,
+        )
+        repeated = run_walk_forward(
+            results,
+            [10, 60],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=100,
+            bootstrap_block_size=2,
+            seed=42,
+        )
+        self.assertEqual(run, repeated)
 
         self.assertEqual(len(run.folds), 1)
         fold = run.folds[0]
@@ -297,9 +315,18 @@ class WalkForwardTests(unittest.TestCase):
         self.assertLess(fold.train_end_ts, fold.test_start_ts)
         self.assertEqual(run.coverage[0].common_markets, 6)
         self.assertEqual(run.coverage[1].common_markets, 0)
+        self.assertEqual(len(run.summaries), 1)
+        summary = run.summaries[0]
+        self.assertAlmostEqual(summary.roi, -0.20)
+        self.assertAlmostEqual(summary.roi_ci_low, -0.20)
+        self.assertAlmostEqual(summary.roi_ci_high, -0.20)
 
         report = format_walk_forward(run)
         self.assertIn("OOS summary official", report)
+        self.assertIn("roi_95%_ci", report)
+        self.assertIn("selected_cutoffs={10s:1, 60s:0}", report)
+        self.assertIn("block_size=2", report)
+        self.assertIn("Exploratory warning", report)
         self.assertIn("complete-case support", report)
 
     def test_reports_insufficient_history_without_fabricating_folds(self) -> None:
@@ -307,6 +334,7 @@ class WalkForwardTests(unittest.TestCase):
         run = run_walk_forward(results, [60], train_size=5, test_size=2)
 
         self.assertEqual(run.folds, [])
+        self.assertEqual(run.summaries, [])
         self.assertIn("No eligible walk-forward folds", format_walk_forward(run))
 
     def test_rejects_invalid_walk_forward_windows(self) -> None:
@@ -314,6 +342,14 @@ class WalkForwardTests(unittest.TestCase):
             run_walk_forward([], [60], train_size=0, test_size=1)
         with self.assertRaises(ValueError):
             run_walk_forward([], [], train_size=1, test_size=1)
+        with self.assertRaises(ValueError):
+            run_walk_forward(
+                [], [60], train_size=1, test_size=1, bootstrap_samples=0
+            )
+        with self.assertRaises(ValueError):
+            run_walk_forward(
+                [], [60], train_size=1, test_size=1, bootstrap_block_size=0
+            )
 
 
 if __name__ == "__main__":

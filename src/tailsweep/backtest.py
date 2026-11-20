@@ -102,12 +102,28 @@ class WalkForwardFold:
 
 
 @dataclass(frozen=True)
+class WalkForwardSummary:
+    source_kind: str
+    folds: int
+    test_markets: int
+    spent: float
+    pnl: float
+    roi: float
+    roi_ci_low: float
+    roi_ci_high: float
+    bootstrap_samples: int
+    bootstrap_block_size: int
+    seed: int
+
+
+@dataclass(frozen=True)
 class WalkForwardRun:
     candidate_cutoffs: tuple[int, ...]
     train_size: int
     test_size: int
     coverage: list[WalkForwardCoverage]
     folds: list[WalkForwardFold]
+    summaries: list[WalkForwardSummary]
 
 
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
@@ -337,6 +353,9 @@ def run_walk_forward(
     *,
     train_size: int,
     test_size: int,
+    bootstrap_samples: int = 5_000,
+    bootstrap_block_size: int = 1,
+    seed: int = 1729,
 ) -> WalkForwardRun:
     """Select the best cutoff on rolling history and evaluate non-overlapping future folds."""
     cutoffs = tuple(sorted(set(candidate_cutoffs)))
@@ -344,9 +363,14 @@ def run_walk_forward(
         raise ValueError("candidate_cutoffs must not be empty")
     if train_size <= 0 or test_size <= 0:
         raise ValueError("train_size and test_size must be positive")
+    if bootstrap_samples <= 0:
+        raise ValueError("bootstrap_samples must be positive")
+    if bootstrap_block_size <= 0:
+        raise ValueError("bootstrap_block_size must be positive")
 
     coverage: list[WalkForwardCoverage] = []
     folds: list[WalkForwardFold] = []
+    oos_results: dict[str, list[Result]] = {"official": [], "proxy": []}
     for source in ("official", "proxy"):
         by_cutoff = {
             cutoff: {
@@ -377,6 +401,7 @@ def run_walk_forward(
                 train_rois[cutoff] = sum(row.pnl for row in train_rows) / train_spent
             selected = max(cutoffs, key=lambda cutoff: (train_rois[cutoff], -cutoff))
             test_rows = [by_cutoff[selected][slug] for slug in test_slugs]
+            oos_results[source].extend(test_rows)
             test_spent = sum(row.spent for row in test_rows)
             test_pnl = sum(row.pnl for row in test_rows)
             folds.append(
@@ -399,12 +424,43 @@ def run_walk_forward(
             cursor += test_size
             fold_number += 1
 
+    summaries: list[WalkForwardSummary] = []
+    for source, rows in oos_results.items():
+        if not rows:
+            continue
+        ordered_rows = sorted(rows, key=lambda row: row.market_start_ts)
+        spent = sum(row.spent for row in ordered_rows)
+        pnl = sum(row.pnl for row in ordered_rows)
+        ci_low, ci_high = _bootstrap_roi(
+            ordered_rows,
+            samples=bootstrap_samples,
+            confidence=0.95,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:{source}:walk-forward-oos",
+        )
+        summaries.append(
+            WalkForwardSummary(
+                source_kind=source,
+                folds=sum(row.source_kind == source for row in folds),
+                test_markets=len(ordered_rows),
+                spent=spent,
+                pnl=pnl,
+                roi=pnl / spent,
+                roi_ci_low=ci_low,
+                roi_ci_high=ci_high,
+                bootstrap_samples=bootstrap_samples,
+                bootstrap_block_size=bootstrap_block_size,
+                seed=seed,
+            )
+        )
+
     return WalkForwardRun(
         candidate_cutoffs=cutoffs,
         train_size=train_size,
         test_size=test_size,
         coverage=coverage,
         folds=folds,
+        summaries=summaries,
     )
 
 
@@ -643,21 +699,40 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             f"{row.train_start_ts:>11}  {row.train_end_ts:>9}  "
             f"{row.test_start_ts:>10}  {row.test_end_ts:>8}"
         )
-    for source in ("official", "proxy"):
-        source_folds = [row for row in run.folds if row.source_kind == source]
-        if not source_folds:
-            continue
-        spent = sum(row.test_spent for row in source_folds)
-        pnl = sum(row.test_pnl for row in source_folds)
-        tests = sum(row.test_markets for row in source_folds)
+    for summary in run.summaries:
+        source_folds = [
+            row for row in run.folds if row.source_kind == summary.source_kind
+        ]
+        selections = {
+            cutoff: sum(row.selected_cutoff == cutoff for row in source_folds)
+            for cutoff in run.candidate_cutoffs
+        }
+        selection_text = ", ".join(
+            f"{cutoff}s:{count}" for cutoff, count in selections.items()
+        )
         lines.append(
-            f"OOS summary {source}: folds={len(source_folds)}, markets={tests}, "
-            f"pnl={pnl:.2f}, roi={pnl / spent:.1%}."
+            f"OOS summary {summary.source_kind}: folds={summary.folds}, "
+            f"markets={summary.test_markets}, pnl={summary.pnl:.2f}, "
+            f"roi={summary.roi:.1%}, roi_95%_ci="
+            f"[{summary.roi_ci_low:.1%}, {summary.roi_ci_high:.1%}], "
+            f"selected_cutoffs={{{selection_text}}}."
+        )
+    if any(summary.test_markets < 20 for summary in run.summaries):
+        lines.append(
+            "Exploratory warning: OOS summaries with fewer than 20 markets are too small "
+            "for a stability claim."
         )
     lines.append(
         "Method: fixed rolling training window, non-overlapping test folds, cutoff selected "
         "only on prior outcomes, complete-case support across candidate cutoffs."
     )
+    if run.summaries:
+        lines.append(
+            "OOS ROI intervals: circular moving-block percentile bootstrap, 95%, "
+            f"samples={run.summaries[0].bootstrap_samples}, "
+            f"block_size={run.summaries[0].bootstrap_block_size}, "
+            f"seed={run.summaries[0].seed}."
+        )
     lines.append(f"Common-support markets before splitting: {coverage}.")
     return "\n".join(lines)
 

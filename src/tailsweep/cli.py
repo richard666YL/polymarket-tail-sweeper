@@ -57,6 +57,9 @@ def _parser() -> argparse.ArgumentParser:
     walk_forward.add_argument("--latency-ms", type=int, default=0)
     walk_forward.add_argument("--train-markets", type=int, default=120)
     walk_forward.add_argument("--test-markets", type=int, default=24)
+    walk_forward.add_argument("--bootstrap-samples", type=int, default=5_000)
+    walk_forward.add_argument("--bootstrap-block-size", type=int, default=1)
+    walk_forward.add_argument("--seed", type=int, default=1729)
     return parser
 
 
@@ -147,6 +150,10 @@ def main() -> None:
             raise SystemExit("--latency-ms must be non-negative")
         if args.train_markets <= 0 or args.test_markets <= 0:
             raise SystemExit("train and test market counts must be positive")
+        if args.bootstrap_samples <= 0:
+            raise SystemExit("--bootstrap-samples must be positive")
+        if args.bootstrap_block_size <= 0:
+            raise SystemExit("--bootstrap-block-size must be positive")
         results = run_backtest_detailed(
             settings.db_path,
             cutoffs,
@@ -160,6 +167,9 @@ def main() -> None:
                     cutoffs,
                     train_size=args.train_markets,
                     test_size=args.test_markets,
+                    bootstrap_samples=args.bootstrap_samples,
+                    bootstrap_block_size=args.bootstrap_block_size,
+                    seed=args.seed,
                 )
             )
         )
