@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +18,7 @@ from tailsweep.backtest import (
     summarize_results,
 )
 from tailsweep.domain import Market
+from tailsweep.export import database_sha256, write_walk_forward_export
 from tailsweep.fees import taker_fee
 from tailsweep.orderbook import simulate_buy
 from tailsweep.reference import RollingTwap
@@ -336,6 +338,68 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(run.folds, [])
         self.assertEqual(run.summaries, [])
         self.assertIn("No eligible walk-forward folds", format_walk_forward(run))
+
+    def test_export_is_deterministic_and_records_provenance(self) -> None:
+        results: list[Result] = []
+        for index in range(6):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, 5 if index < 4 else -5))
+            results.append(self._result(start_ts, 60, 1))
+        run = run_walk_forward(
+            results,
+            [60, 10],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=100,
+            bootstrap_block_size=2,
+            seed=42,
+        )
+        parameters = {
+            "cutoffs": [10, 60],
+            "stake": 25.0,
+            "latency_ms": 250,
+            "train_markets": 4,
+            "test_markets": 2,
+            "bootstrap_samples": 100,
+            "bootstrap_block_size": 2,
+            "seed": 42,
+        }
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "fixture.db"
+            database.write_bytes(b"deterministic database fixture")
+            digest = database_sha256(database)
+            first_manifest, first_folds = write_walk_forward_export(
+                run,
+                root / "first",
+                software_version="0.10.0",
+                database_digest=digest,
+                parameters=parameters,
+            )
+            second_manifest, second_folds = write_walk_forward_export(
+                run,
+                root / "second",
+                software_version="0.10.0",
+                database_digest=digest,
+                parameters=parameters,
+            )
+
+            self.assertEqual(first_manifest.read_bytes(), second_manifest.read_bytes())
+            self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
+            manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema_version"], 1)
+            self.assertEqual(manifest["software_version"], "0.10.0")
+            self.assertEqual(manifest["database_sha256"], digest)
+            self.assertEqual(len(digest), 64)
+            self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
+            self.assertEqual(manifest["parameters"], parameters)
+            self.assertEqual(manifest["files"], {"folds": "walk_forward_folds.csv"})
+            self.assertNotIn("database_path", manifest)
+            self.assertNotIn("generated_at", manifest)
+            folds_text = first_folds.read_text(encoding="utf-8")
+            self.assertTrue(folds_text.startswith("source_kind,fold,selected_cutoff,"))
+            self.assertIn("official,1,10,", folds_text)
 
     def test_rejects_invalid_walk_forward_windows(self) -> None:
         with self.assertRaises(ValueError):

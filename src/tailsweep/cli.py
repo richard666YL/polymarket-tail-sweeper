@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from pathlib import Path
 
 import httpx
 import websockets
@@ -20,6 +21,7 @@ from .backtest import (
 from .collector import collect
 from .config import load_settings
 from .discovery import GammaClient, format_market
+from .export import database_sha256, write_walk_forward_export
 from .storage import Store
 
 
@@ -60,6 +62,10 @@ def _parser() -> argparse.ArgumentParser:
     walk_forward.add_argument("--bootstrap-samples", type=int, default=5_000)
     walk_forward.add_argument("--bootstrap-block-size", type=int, default=1)
     walk_forward.add_argument("--seed", type=int, default=1729)
+    walk_forward.add_argument(
+        "--export-dir",
+        help="write deterministic aggregate JSON/CSV research artifacts",
+    )
     return parser
 
 
@@ -160,19 +166,34 @@ def main() -> None:
             args.stake,
             execution_latency_ms=args.latency_ms,
         ).results
-        print(
-            format_walk_forward(
-                run_walk_forward(
-                    results,
-                    cutoffs,
-                    train_size=args.train_markets,
-                    test_size=args.test_markets,
-                    bootstrap_samples=args.bootstrap_samples,
-                    bootstrap_block_size=args.bootstrap_block_size,
-                    seed=args.seed,
-                )
-            )
+        run = run_walk_forward(
+            results,
+            cutoffs,
+            train_size=args.train_markets,
+            test_size=args.test_markets,
+            bootstrap_samples=args.bootstrap_samples,
+            bootstrap_block_size=args.bootstrap_block_size,
+            seed=args.seed,
         )
+        print(format_walk_forward(run))
+        if args.export_dir:
+            manifest_path, folds_path = write_walk_forward_export(
+                run,
+                Path(args.export_dir),
+                software_version=__version__,
+                database_digest=database_sha256(settings.db_path),
+                parameters={
+                    "cutoffs": list(run.candidate_cutoffs),
+                    "stake": args.stake,
+                    "latency_ms": args.latency_ms,
+                    "train_markets": args.train_markets,
+                    "test_markets": args.test_markets,
+                    "bootstrap_samples": args.bootstrap_samples,
+                    "bootstrap_block_size": args.bootstrap_block_size,
+                    "seed": args.seed,
+                },
+            )
+            print(f"exported={manifest_path},{folds_path}")
 
 
 if __name__ == "__main__":

@@ -95,6 +95,24 @@ tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
 
 若共同样本不足 `train + test`，命令只报告实际覆盖数并明确显示没有可用折，不生成或填补实验结果。少于 20 个样本外市场会标记为探索性。训练/测试长度、候选 cutoff 和 bootstrap 区块长度应在查看样本外表现前预先确定；walk-forward 能减少参数选择泄漏，但不能消除市场制度变化、缺失数据或多重研究假设带来的偏差。
 
+### 可复现研究导出
+
+`--export-dir` 会把 walk-forward 的聚合结果写成稳定的 JSON 清单和逐折 CSV，便于独立复核、绘图与研究附录引用：
+
+```bash
+tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
+  --train-markets 120 --test-markets 24 \
+  --bootstrap-samples 5000 --bootstrap-block-size 12 --seed 1729 \
+  --export-dir reports/walk-forward-v1
+```
+
+- `walk_forward_manifest.json` 记录软件版本、全部方法参数、输入数据库 SHA-256、共同样本覆盖及样本外汇总；
+- `walk_forward_folds.csv` 记录每折的训练/测试边界、冻结的 cutoff 与样本外结果；
+- 不写入原始盘口、参考价格、密钥、数据库路径或墙上时钟时间。相同数据库、代码与参数会生成字节一致的文件；
+- `reports/` 默认被 Git 忽略，避免误提交派生结果或潜在敏感数据。正式复现时应停止采集或复制一个稳定数据库后再运行，防止导出期间输入变化。
+
+这些文件仍是 paper-trading 聚合结果，不代表真实成交；没有足够真实市场时只能标记为探索性或待验证，不能用导出格式替代实证证据。
+
 ## 延迟敏感性
 
 `--latency-ms` 模拟从信号形成到订单能够触达盘口的固定延迟，默认值为 `0`。即使延迟为零，执行也只会选择信号时刻或之后收到的第一份盘口，从而保持时间上的因果顺序。
