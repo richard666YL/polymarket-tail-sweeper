@@ -65,6 +65,11 @@ def _parser() -> argparse.ArgumentParser:
         "--bootstrap-block-sizes",
         help="comma-separated block sizes for OOS interval robustness",
     )
+    walk_forward.add_argument(
+        "--benchmark-cutoff",
+        type=int,
+        help="predeclared fixed cutoff for paired OOS comparison",
+    )
     walk_forward.add_argument("--seed", type=int, default=1729)
     walk_forward.add_argument(
         "--export-dir",
@@ -164,6 +169,8 @@ def main() -> None:
             raise SystemExit("--bootstrap-samples must be positive")
         if args.bootstrap_block_size <= 0:
             raise SystemExit("--bootstrap-block-size must be positive")
+        if args.benchmark_cutoff is not None and not 1 <= args.benchmark_cutoff < 300:
+            raise SystemExit("--benchmark-cutoff must be between 1 and 299 seconds")
         robustness_block_sizes = None
         if args.bootstrap_block_sizes is not None:
             robustness_block_sizes = [
@@ -191,6 +198,7 @@ def main() -> None:
             bootstrap_samples=args.bootstrap_samples,
             bootstrap_block_size=args.bootstrap_block_size,
             bootstrap_block_sizes=robustness_block_sizes,
+            benchmark_cutoff=args.benchmark_cutoff,
             seed=args.seed,
         )
         print(format_walk_forward(run))
@@ -212,6 +220,7 @@ def main() -> None:
                         set(robustness_block_sizes or [])
                         | {args.bootstrap_block_size}
                     ),
+                    "benchmark_cutoff": args.benchmark_cutoff,
                     "seed": args.seed,
                 },
             )

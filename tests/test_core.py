@@ -298,6 +298,7 @@ class WalkForwardTests(unittest.TestCase):
             bootstrap_samples=100,
             bootstrap_block_size=2,
             bootstrap_block_sizes=[1, 2],
+            benchmark_cutoff=60,
             seed=42,
         )
         repeated = run_walk_forward(
@@ -308,6 +309,7 @@ class WalkForwardTests(unittest.TestCase):
             bootstrap_samples=100,
             bootstrap_block_size=2,
             bootstrap_block_sizes=[2, 1],
+            benchmark_cutoff=60,
             seed=42,
         )
         self.assertEqual(run, repeated)
@@ -327,6 +329,15 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(summary.roi_ci_high, -0.20)
         self.assertEqual([row.block_size for row in run.robustness], [1, 2])
         self.assertTrue(all(row.roi == summary.roi for row in run.robustness))
+        self.assertEqual(len(run.benchmarks), 1)
+        benchmark = run.benchmarks[0]
+        self.assertAlmostEqual(benchmark.adaptive_roi, -0.20)
+        self.assertAlmostEqual(benchmark.benchmark_roi, 0.04)
+        self.assertAlmostEqual(benchmark.roi_delta, -0.24)
+        self.assertAlmostEqual(benchmark.roi_delta_ci_low, -0.24)
+        self.assertAlmostEqual(benchmark.roi_delta_ci_high, -0.24)
+        self.assertEqual(fold.benchmark_cutoff, 60)
+        self.assertAlmostEqual(fold.benchmark_test_roi, 0.04)
 
         report = format_walk_forward(run)
         self.assertIn("OOS summary official", report)
@@ -337,6 +348,8 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIn("complete-case support", report)
         self.assertIn("OOS block-size robustness", report)
         self.assertIn("only the circular moving-block", report)
+        self.assertIn("OOS paired benchmark", report)
+        self.assertIn("same OOS markets", report)
 
     def test_reports_insufficient_history_without_fabricating_folds(self) -> None:
         results = [self._result(1_000 + index * 300, 60, 1) for index in range(6)]
@@ -345,6 +358,28 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(run.folds, [])
         self.assertEqual(run.summaries, [])
         self.assertIn("No eligible walk-forward folds", format_walk_forward(run))
+
+    def test_benchmark_can_be_outside_adaptive_candidates(self) -> None:
+        results: list[Result] = []
+        for index in range(6):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, 5 if index < 4 else -5))
+            results.append(self._result(start_ts, 60, 1))
+
+        run = run_walk_forward(
+            results,
+            [10],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=100,
+            benchmark_cutoff=60,
+            seed=42,
+        )
+
+        self.assertEqual(run.candidate_cutoffs, (10,))
+        self.assertEqual(run.coverage[0].common_markets, 6)
+        self.assertEqual(run.benchmarks[0].benchmark_cutoff, 60)
+        self.assertAlmostEqual(run.benchmarks[0].roi_delta, -0.24)
 
     def test_block_size_robustness_changes_only_uncertainty(self) -> None:
         pnl_path = [1, 1, 1, 1, 10, 10, 10, -2, -2, -2, -2, -2]
@@ -377,7 +412,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.12.0",
+                software_version="0.13.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -401,6 +436,7 @@ class WalkForwardTests(unittest.TestCase):
             bootstrap_samples=100,
             bootstrap_block_size=2,
             bootstrap_block_sizes=[1, 2],
+            benchmark_cutoff=60,
             seed=42,
         )
         parameters = {
@@ -412,6 +448,7 @@ class WalkForwardTests(unittest.TestCase):
             "bootstrap_samples": 100,
             "bootstrap_block_size": 2,
             "bootstrap_block_sizes": [1, 2],
+            "benchmark_cutoff": 60,
             "seed": 42,
         }
 
@@ -423,14 +460,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.12.0",
+                software_version="0.13.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.12.0",
+                software_version="0.13.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -439,8 +476,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 3)
-            self.assertEqual(manifest["software_version"], "0.12.0")
+            self.assertEqual(manifest["schema_version"], 4)
+            self.assertEqual(manifest["software_version"], "0.13.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -449,6 +486,7 @@ class WalkForwardTests(unittest.TestCase):
                 [row["block_size"] for row in manifest["block_size_robustness"]],
                 [1, 2],
             )
+            self.assertEqual(manifest["benchmarks"][0]["benchmark_cutoff"], 60)
             self.assertEqual(
                 manifest["files"],
                 {
@@ -461,6 +499,7 @@ class WalkForwardTests(unittest.TestCase):
             folds_text = first_folds.read_text(encoding="utf-8")
             self.assertTrue(folds_text.startswith("source_kind,fold,selected_cutoff,"))
             self.assertIn("official,1,10,", folds_text)
+            self.assertIn(",60,50,2,0.04", folds_text)
             chart_text = first_chart.read_text(encoding="utf-8")
             ET.fromstring(chart_text)
             self.assertIn("cumulative OOS PnL", chart_text)
@@ -487,6 +526,10 @@ class WalkForwardTests(unittest.TestCase):
                 train_size=1,
                 test_size=1,
                 bootstrap_block_sizes=[1, 0],
+            )
+        with self.assertRaises(ValueError):
+            run_walk_forward(
+                [], [60], train_size=1, test_size=1, benchmark_cutoff=0
             )
 
 

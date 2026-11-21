@@ -99,6 +99,10 @@ class WalkForwardFold:
     test_spent: float
     test_pnl: float
     test_roi: float
+    benchmark_cutoff: int | None
+    benchmark_test_spent: float | None
+    benchmark_test_pnl: float | None
+    benchmark_test_roi: float | None
 
 
 @dataclass(frozen=True)
@@ -129,6 +133,21 @@ class WalkForwardRobustness:
 
 
 @dataclass(frozen=True)
+class WalkForwardBenchmark:
+    source_kind: str
+    benchmark_cutoff: int
+    test_markets: int
+    adaptive_roi: float
+    benchmark_roi: float
+    roi_delta: float
+    roi_delta_ci_low: float
+    roi_delta_ci_high: float
+    bootstrap_samples: int
+    bootstrap_block_size: int
+    seed: int
+
+
+@dataclass(frozen=True)
 class WalkForwardRun:
     candidate_cutoffs: tuple[int, ...]
     train_size: int
@@ -137,6 +156,7 @@ class WalkForwardRun:
     folds: list[WalkForwardFold]
     summaries: list[WalkForwardSummary]
     robustness: list[WalkForwardRobustness]
+    benchmarks: list[WalkForwardBenchmark]
 
 
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
@@ -369,6 +389,7 @@ def run_walk_forward(
     bootstrap_samples: int = 5_000,
     bootstrap_block_size: int = 1,
     bootstrap_block_sizes: list[int] | None = None,
+    benchmark_cutoff: int | None = None,
     seed: int = 1729,
 ) -> WalkForwardRun:
     """Select the best cutoff on rolling history and evaluate non-overlapping future folds."""
@@ -381,6 +402,8 @@ def run_walk_forward(
         raise ValueError("bootstrap_samples must be positive")
     if bootstrap_block_size <= 0:
         raise ValueError("bootstrap_block_size must be positive")
+    if benchmark_cutoff is not None and not 1 <= benchmark_cutoff < 300:
+        raise ValueError("benchmark_cutoff must be between 1 and 299")
     requested_block_sizes = (
         [bootstrap_block_size]
         if bootstrap_block_sizes is None
@@ -395,6 +418,9 @@ def run_walk_forward(
     coverage: list[WalkForwardCoverage] = []
     folds: list[WalkForwardFold] = []
     oos_results: dict[str, list[Result]] = {"official": [], "proxy": []}
+    benchmark_results: dict[str, list[Result]] = {"official": [], "proxy": []}
+    benchmark_support = {benchmark_cutoff} if benchmark_cutoff is not None else set()
+    support_cutoffs = tuple(sorted(set(cutoffs) | benchmark_support))
     for source in ("official", "proxy"):
         by_cutoff = {
             cutoff: {
@@ -402,7 +428,7 @@ def run_walk_forward(
                 for result in results
                 if result.source_kind == source and result.cutoff == cutoff
             }
-            for cutoff in cutoffs
+            for cutoff in support_cutoffs
         }
         common_slugs = set.intersection(*(set(rows) for rows in by_cutoff.values()))
         ordered_slugs = sorted(
@@ -428,6 +454,14 @@ def run_walk_forward(
             oos_results[source].extend(test_rows)
             test_spent = sum(row.spent for row in test_rows)
             test_pnl = sum(row.pnl for row in test_rows)
+            if benchmark_cutoff is None:
+                benchmark_spent = benchmark_pnl = benchmark_roi = None
+            else:
+                fixed_rows = [by_cutoff[benchmark_cutoff][slug] for slug in test_slugs]
+                benchmark_results[source].extend(fixed_rows)
+                benchmark_spent = sum(row.spent for row in fixed_rows)
+                benchmark_pnl = sum(row.pnl for row in fixed_rows)
+                benchmark_roi = benchmark_pnl / benchmark_spent
             folds.append(
                 WalkForwardFold(
                     source_kind=source,
@@ -443,6 +477,10 @@ def run_walk_forward(
                     test_spent=test_spent,
                     test_pnl=test_pnl,
                     test_roi=test_pnl / test_spent,
+                    benchmark_cutoff=benchmark_cutoff,
+                    benchmark_test_spent=benchmark_spent,
+                    benchmark_test_pnl=benchmark_pnl,
+                    benchmark_test_roi=benchmark_roi,
                 )
             )
             cursor += test_size
@@ -499,6 +537,46 @@ def run_walk_forward(
             )
         )
 
+    benchmarks: list[WalkForwardBenchmark] = []
+    if benchmark_cutoff is not None:
+        for source in ("official", "proxy"):
+            adaptive_rows = sorted(
+                oos_results[source], key=lambda row: row.market_start_ts
+            )
+            fixed_rows = sorted(
+                benchmark_results[source], key=lambda row: row.market_start_ts
+            )
+            if not adaptive_rows:
+                continue
+            if [row.slug for row in adaptive_rows] != [row.slug for row in fixed_rows]:
+                raise RuntimeError("adaptive and benchmark OOS markets are not aligned")
+            adaptive_spent = sum(row.spent for row in adaptive_rows)
+            fixed_spent = sum(row.spent for row in fixed_rows)
+            adaptive_roi = sum(row.pnl for row in adaptive_rows) / adaptive_spent
+            fixed_roi = sum(row.pnl for row in fixed_rows) / fixed_spent
+            ci_low, ci_high = _paired_bootstrap_roi_delta(
+                adaptive_rows,
+                fixed_rows,
+                samples=bootstrap_samples,
+                block_size=bootstrap_block_size,
+                seed=f"{seed}:{source}:walk-forward-benchmark:{benchmark_cutoff}",
+            )
+            benchmarks.append(
+                WalkForwardBenchmark(
+                    source_kind=source,
+                    benchmark_cutoff=benchmark_cutoff,
+                    test_markets=len(adaptive_rows),
+                    adaptive_roi=adaptive_roi,
+                    benchmark_roi=fixed_roi,
+                    roi_delta=adaptive_roi - fixed_roi,
+                    roi_delta_ci_low=ci_low,
+                    roi_delta_ci_high=ci_high,
+                    bootstrap_samples=bootstrap_samples,
+                    bootstrap_block_size=bootstrap_block_size,
+                    seed=seed,
+                )
+            )
+
     return WalkForwardRun(
         candidate_cutoffs=cutoffs,
         train_size=train_size,
@@ -507,6 +585,7 @@ def run_walk_forward(
         folds=folds,
         summaries=summaries,
         robustness=robustness,
+        benchmarks=benchmarks,
     )
 
 
@@ -783,9 +862,26 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             "Robustness note: point estimates and OOS markets are fixed; only the "
             "circular moving-block resampling assumption changes."
         )
+    if run.benchmarks:
+        lines.append(
+            "OOS paired benchmark source  fixed_cutoff  markets  adaptive_roi  "
+            "fixed_roi  delta_adaptive-fixed      delta_95%_ci"
+        )
+        for row in run.benchmarks:
+            lines.append(
+                f"OOS benchmark {row.source_kind:<8} {row.benchmark_cutoff:>10}s  "
+                f"{row.test_markets:>7}  {row.adaptive_roi:>12.1%}  "
+                f"{row.benchmark_roi:>9.1%}  {row.roi_delta:>20.1%}  "
+                f"[{row.roi_delta_ci_low:>7.1%}, {row.roi_delta_ci_high:>7.1%}]"
+            )
+        lines.append(
+            "Benchmark note: the fixed cutoff is never tuned; adaptive and fixed rules use "
+            "the same OOS markets and paired moving-block resamples."
+        )
     lines.append(
         "Method: fixed rolling training window, non-overlapping test folds, cutoff selected "
-        "only on prior outcomes, complete-case support across candidate cutoffs."
+        "only on prior outcomes, complete-case support across candidate cutoffs and the "
+        "optional fixed benchmark."
     )
     if run.summaries:
         lines.append(

@@ -24,6 +24,10 @@ FOLD_FIELDS = [
     "test_spent",
     "test_pnl",
     "test_roi",
+    "benchmark_cutoff",
+    "benchmark_test_spent",
+    "benchmark_test_pnl",
+    "benchmark_test_roi",
 ]
 
 CHART_WIDTH = 960
@@ -242,7 +246,7 @@ def write_walk_forward_export(
     write_walk_forward_chart(run, chart_path)
 
     manifest = {
-        "schema_version": 3,
+        "schema_version": 4,
         "software_version": software_version,
         "database_sha256": database_digest,
         "parameters": parameters,
@@ -250,6 +254,7 @@ def write_walk_forward_export(
         "coverage": [asdict(row) for row in run.coverage],
         "summaries": [asdict(row) for row in run.summaries],
         "block_size_robustness": [asdict(row) for row in run.robustness],
+        "benchmarks": [asdict(row) for row in run.benchmarks],
         "files": {"chart": chart_path.name, "folds": folds_path.name},
     }
     manifest_path.write_text(
