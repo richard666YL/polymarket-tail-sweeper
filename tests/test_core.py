@@ -297,6 +297,7 @@ class WalkForwardTests(unittest.TestCase):
             test_size=2,
             bootstrap_samples=100,
             bootstrap_block_size=2,
+            bootstrap_block_sizes=[1, 2],
             seed=42,
         )
         repeated = run_walk_forward(
@@ -306,6 +307,7 @@ class WalkForwardTests(unittest.TestCase):
             test_size=2,
             bootstrap_samples=100,
             bootstrap_block_size=2,
+            bootstrap_block_sizes=[2, 1],
             seed=42,
         )
         self.assertEqual(run, repeated)
@@ -323,6 +325,8 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(summary.roi, -0.20)
         self.assertAlmostEqual(summary.roi_ci_low, -0.20)
         self.assertAlmostEqual(summary.roi_ci_high, -0.20)
+        self.assertEqual([row.block_size for row in run.robustness], [1, 2])
+        self.assertTrue(all(row.roi == summary.roi for row in run.robustness))
 
         report = format_walk_forward(run)
         self.assertIn("OOS summary official", report)
@@ -331,6 +335,8 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIn("block_size=2", report)
         self.assertIn("Exploratory warning", report)
         self.assertIn("complete-case support", report)
+        self.assertIn("OOS block-size robustness", report)
+        self.assertIn("only the circular moving-block", report)
 
     def test_reports_insufficient_history_without_fabricating_folds(self) -> None:
         results = [self._result(1_000 + index * 300, 60, 1) for index in range(6)]
@@ -340,13 +346,38 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(run.summaries, [])
         self.assertIn("No eligible walk-forward folds", format_walk_forward(run))
 
+    def test_block_size_robustness_changes_only_uncertainty(self) -> None:
+        pnl_path = [1, 1, 1, 1, 10, 10, 10, -2, -2, -2, -2, -2]
+        results = [
+            self._result(1_000 + index * 300, 60, pnl)
+            for index, pnl in enumerate(pnl_path)
+        ]
+        run = run_walk_forward(
+            results,
+            [60],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=2_000,
+            bootstrap_block_size=1,
+            bootstrap_block_sizes=[1, 4],
+            seed=7,
+        )
+
+        independent, blocked = run.robustness
+        self.assertEqual(independent.test_markets, 8)
+        self.assertEqual(independent.roi, blocked.roi)
+        self.assertNotEqual(
+            (independent.roi_ci_low, independent.roi_ci_high),
+            (blocked.roi_ci_low, blocked.roi_ci_high),
+        )
+
     def test_export_chart_preserves_empty_result(self) -> None:
         run = run_walk_forward([], [60], train_size=5, test_size=2)
         with TemporaryDirectory() as directory:
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.11.0",
+                software_version="0.12.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -369,6 +400,7 @@ class WalkForwardTests(unittest.TestCase):
             test_size=2,
             bootstrap_samples=100,
             bootstrap_block_size=2,
+            bootstrap_block_sizes=[1, 2],
             seed=42,
         )
         parameters = {
@@ -379,6 +411,7 @@ class WalkForwardTests(unittest.TestCase):
             "test_markets": 2,
             "bootstrap_samples": 100,
             "bootstrap_block_size": 2,
+            "bootstrap_block_sizes": [1, 2],
             "seed": 42,
         }
 
@@ -390,14 +423,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.11.0",
+                software_version="0.12.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.11.0",
+                software_version="0.12.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -406,12 +439,16 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 2)
-            self.assertEqual(manifest["software_version"], "0.11.0")
+            self.assertEqual(manifest["schema_version"], 3)
+            self.assertEqual(manifest["software_version"], "0.12.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
             self.assertEqual(manifest["parameters"], parameters)
+            self.assertEqual(
+                [row["block_size"] for row in manifest["block_size_robustness"]],
+                [1, 2],
+            )
             self.assertEqual(
                 manifest["files"],
                 {
@@ -442,6 +479,14 @@ class WalkForwardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_walk_forward(
                 [], [60], train_size=1, test_size=1, bootstrap_block_size=0
+            )
+        with self.assertRaises(ValueError):
+            run_walk_forward(
+                [],
+                [60],
+                train_size=1,
+                test_size=1,
+                bootstrap_block_sizes=[1, 0],
             )
 
 

@@ -117,6 +117,18 @@ class WalkForwardSummary:
 
 
 @dataclass(frozen=True)
+class WalkForwardRobustness:
+    source_kind: str
+    block_size: int
+    test_markets: int
+    roi: float
+    roi_ci_low: float
+    roi_ci_high: float
+    bootstrap_samples: int
+    seed: int
+
+
+@dataclass(frozen=True)
 class WalkForwardRun:
     candidate_cutoffs: tuple[int, ...]
     train_size: int
@@ -124,6 +136,7 @@ class WalkForwardRun:
     coverage: list[WalkForwardCoverage]
     folds: list[WalkForwardFold]
     summaries: list[WalkForwardSummary]
+    robustness: list[WalkForwardRobustness]
 
 
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
@@ -355,6 +368,7 @@ def run_walk_forward(
     test_size: int,
     bootstrap_samples: int = 5_000,
     bootstrap_block_size: int = 1,
+    bootstrap_block_sizes: list[int] | None = None,
     seed: int = 1729,
 ) -> WalkForwardRun:
     """Select the best cutoff on rolling history and evaluate non-overlapping future folds."""
@@ -367,6 +381,16 @@ def run_walk_forward(
         raise ValueError("bootstrap_samples must be positive")
     if bootstrap_block_size <= 0:
         raise ValueError("bootstrap_block_size must be positive")
+    requested_block_sizes = (
+        [bootstrap_block_size]
+        if bootstrap_block_sizes is None
+        else bootstrap_block_sizes
+    )
+    if not requested_block_sizes or any(size <= 0 for size in requested_block_sizes):
+        raise ValueError("bootstrap_block_sizes must contain positive integers")
+    robustness_block_sizes = tuple(
+        sorted(set(requested_block_sizes) | {bootstrap_block_size})
+    )
 
     coverage: list[WalkForwardCoverage] = []
     folds: list[WalkForwardFold] = []
@@ -425,18 +449,39 @@ def run_walk_forward(
             fold_number += 1
 
     summaries: list[WalkForwardSummary] = []
+    robustness: list[WalkForwardRobustness] = []
     for source, rows in oos_results.items():
         if not rows:
             continue
         ordered_rows = sorted(rows, key=lambda row: row.market_start_ts)
         spent = sum(row.spent for row in ordered_rows)
         pnl = sum(row.pnl for row in ordered_rows)
-        ci_low, ci_high = _bootstrap_roi(
-            ordered_rows,
-            samples=bootstrap_samples,
-            confidence=0.95,
-            block_size=bootstrap_block_size,
-            seed=f"{seed}:{source}:walk-forward-oos",
+        source_robustness: list[WalkForwardRobustness] = []
+        for block_size in robustness_block_sizes:
+            ci_low, ci_high = _bootstrap_roi(
+                ordered_rows,
+                samples=bootstrap_samples,
+                confidence=0.95,
+                block_size=block_size,
+                seed=f"{seed}:{source}:walk-forward-oos",
+            )
+            source_robustness.append(
+                WalkForwardRobustness(
+                    source_kind=source,
+                    block_size=block_size,
+                    test_markets=len(ordered_rows),
+                    roi=pnl / spent,
+                    roi_ci_low=ci_low,
+                    roi_ci_high=ci_high,
+                    bootstrap_samples=bootstrap_samples,
+                    seed=seed,
+                )
+            )
+        robustness.extend(source_robustness)
+        primary = next(
+            row
+            for row in source_robustness
+            if row.block_size == bootstrap_block_size
         )
         summaries.append(
             WalkForwardSummary(
@@ -446,8 +491,8 @@ def run_walk_forward(
                 spent=spent,
                 pnl=pnl,
                 roi=pnl / spent,
-                roi_ci_low=ci_low,
-                roi_ci_high=ci_high,
+                roi_ci_low=primary.roi_ci_low,
+                roi_ci_high=primary.roi_ci_high,
                 bootstrap_samples=bootstrap_samples,
                 bootstrap_block_size=bootstrap_block_size,
                 seed=seed,
@@ -461,6 +506,7 @@ def run_walk_forward(
         coverage=coverage,
         folds=folds,
         summaries=summaries,
+        robustness=robustness,
     )
 
 
@@ -721,6 +767,21 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         lines.append(
             "Exploratory warning: OOS summaries with fewer than 20 markets are too small "
             "for a stability claim."
+        )
+    block_sizes = sorted({row.block_size for row in run.robustness})
+    if len(block_sizes) > 1:
+        lines.append(
+            "OOS block-size robustness source  block_size  markets      roi       roi_95%_ci"
+        )
+        for row in run.robustness:
+            lines.append(
+                f"OOS robustness {row.source_kind:<8} {row.block_size:>10}  "
+                f"{row.test_markets:>7}  {row.roi:>7.1%}  "
+                f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
+            )
+        lines.append(
+            "Robustness note: point estimates and OOS markets are fixed; only the "
+            "circular moving-block resampling assumption changes."
         )
     lines.append(
         "Method: fixed rolling training window, non-overlapping test folds, cutoff selected "

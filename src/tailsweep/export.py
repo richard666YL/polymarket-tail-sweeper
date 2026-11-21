@@ -242,13 +242,14 @@ def write_walk_forward_export(
     write_walk_forward_chart(run, chart_path)
 
     manifest = {
-        "schema_version": 2,
+        "schema_version": 3,
         "software_version": software_version,
         "database_sha256": database_digest,
         "parameters": parameters,
         "candidate_cutoffs": list(run.candidate_cutoffs),
         "coverage": [asdict(row) for row in run.coverage],
         "summaries": [asdict(row) for row in run.summaries],
+        "block_size_robustness": [asdict(row) for row in run.robustness],
         "files": {"chart": chart_path.name, "folds": folds_path.name},
     }
     manifest_path.write_text(

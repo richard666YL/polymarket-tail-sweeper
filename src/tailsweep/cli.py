@@ -61,6 +61,10 @@ def _parser() -> argparse.ArgumentParser:
     walk_forward.add_argument("--test-markets", type=int, default=24)
     walk_forward.add_argument("--bootstrap-samples", type=int, default=5_000)
     walk_forward.add_argument("--bootstrap-block-size", type=int, default=1)
+    walk_forward.add_argument(
+        "--bootstrap-block-sizes",
+        help="comma-separated block sizes for OOS interval robustness",
+    )
     walk_forward.add_argument("--seed", type=int, default=1729)
     walk_forward.add_argument(
         "--export-dir",
@@ -160,6 +164,19 @@ def main() -> None:
             raise SystemExit("--bootstrap-samples must be positive")
         if args.bootstrap_block_size <= 0:
             raise SystemExit("--bootstrap-block-size must be positive")
+        robustness_block_sizes = None
+        if args.bootstrap_block_sizes is not None:
+            robustness_block_sizes = [
+                int(value.strip())
+                for value in args.bootstrap_block_sizes.split(",")
+                if value.strip()
+            ]
+            if not robustness_block_sizes or any(
+                size <= 0 for size in robustness_block_sizes
+            ):
+                raise SystemExit(
+                    "--bootstrap-block-sizes must contain positive integers"
+                )
         results = run_backtest_detailed(
             settings.db_path,
             cutoffs,
@@ -173,6 +190,7 @@ def main() -> None:
             test_size=args.test_markets,
             bootstrap_samples=args.bootstrap_samples,
             bootstrap_block_size=args.bootstrap_block_size,
+            bootstrap_block_sizes=robustness_block_sizes,
             seed=args.seed,
         )
         print(format_walk_forward(run))
@@ -190,6 +208,10 @@ def main() -> None:
                     "test_markets": args.test_markets,
                     "bootstrap_samples": args.bootstrap_samples,
                     "bootstrap_block_size": args.bootstrap_block_size,
+                    "bootstrap_block_sizes": sorted(
+                        set(robustness_block_sizes or [])
+                        | {args.bootstrap_block_size}
+                    ),
                     "seed": args.seed,
                 },
             )

@@ -93,6 +93,19 @@ tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
 
 样本外 ROI 区间只对各非重叠测试折实际执行的市场按时间排序，并使用与主回测相同的圆形移动区块 bootstrap；训练市场不会混入区间。该区间以每折已经选定的 cutoff 为条件，不在每次 bootstrap 中重新执行参数选择，因此刻画的是已实现样本外路径的不确定性，而不是完整的模型选择不确定性。cutoff 选择次数用于检查参数是否在不同训练窗中频繁跳变。
 
+### 区块长度稳健性
+
+区块长度是对连续市场相关持续时间的研究假设。除主报告使用的 `--bootstrap-block-size` 外，可预先指定多个长度并列计算同一条样本外路径的置信区间：
+
+```bash
+tailsweep walk-forward --cutoffs 60,30,10 \
+  --train-markets 120 --test-markets 24 \
+  --bootstrap-block-size 12 --bootstrap-block-sizes 1,3,6,12 \
+  --bootstrap-samples 10000 --seed 1729
+```
+
+稳健性表固定 cutoff 选择、测试市场、ROI 点估计和随机种子，只改变圆形移动区块的长度；因此区间宽度变化可直接反映结论对短期序列相关假设的敏感性。多个长度必须在查看结果前预先声明，不能事后选择最窄区间。它仍不能处理长期非平稳、缺失数据偏差或完整的模型选择不确定性。导出 manifest 会保存全部稳健性区间和参数。
+
 若共同样本不足 `train + test`，命令只报告实际覆盖数并明确显示没有可用折，不生成或填补实验结果。少于 20 个样本外市场会标记为探索性。训练/测试长度、候选 cutoff 和 bootstrap 区块长度应在查看样本外表现前预先确定；walk-forward 能减少参数选择泄漏，但不能消除市场制度变化、缺失数据或多重研究假设带来的偏差。
 
 ### 可复现研究导出
@@ -156,5 +169,5 @@ tailsweep latency-sweep --cutoffs 60,30,10 --latencies-ms 0,250,500,1000 \
 - `reference_ticks`：官方或代理 TWAP。
 - `book_ticks`：每个 outcome 的盘口快照与完整 bids/asks。
 
-下一阶段是在收集至少数百个真实市场后，把信号阈值纳入预先声明的 walk-forward 候选集，并使用稳定导出与图表形成可复核的研究附录。
+下一阶段是在收集至少数百个真实市场后，把信号阈值纳入预先声明的 walk-forward 候选集，并使用稳定导出、图表与区块长度稳健性表形成可复核的研究附录。
 
