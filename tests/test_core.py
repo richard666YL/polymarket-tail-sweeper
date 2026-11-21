@@ -329,8 +329,10 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(summary.roi_ci_high, -0.20)
         self.assertEqual([row.block_size for row in run.robustness], [1, 2])
         self.assertTrue(all(row.roi == summary.roi for row in run.robustness))
-        self.assertEqual(len(run.benchmarks), 1)
-        benchmark = run.benchmarks[0]
+        self.assertEqual(
+            [row.bootstrap_block_size for row in run.benchmarks], [1, 2]
+        )
+        benchmark = run.benchmarks[1]
         self.assertAlmostEqual(benchmark.adaptive_roi, -0.20)
         self.assertAlmostEqual(benchmark.benchmark_roi, 0.04)
         self.assertAlmostEqual(benchmark.roi_delta, -0.24)
@@ -350,6 +352,7 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIn("only the circular moving-block", report)
         self.assertIn("OOS paired benchmark", report)
         self.assertIn("same OOS markets", report)
+        self.assertIn("every predeclared block size", report)
 
     def test_reports_insufficient_history_without_fabricating_folds(self) -> None:
         results = [self._result(1_000 + index * 300, 60, 1) for index in range(6)]
@@ -406,13 +409,39 @@ class WalkForwardTests(unittest.TestCase):
             (blocked.roi_ci_low, blocked.roi_ci_high),
         )
 
+    def test_benchmark_delta_uses_same_block_size_robustness(self) -> None:
+        adaptive_path = [1, 1, 1, 1, 10, 10, 10, -2, -2, -2, -2, -2]
+        results: list[Result] = []
+        for index, adaptive_pnl in enumerate(adaptive_path):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, adaptive_pnl))
+            results.append(self._result(start_ts, 60, 0))
+        run = run_walk_forward(
+            results,
+            [10],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=2_000,
+            bootstrap_block_size=1,
+            bootstrap_block_sizes=[1, 4],
+            benchmark_cutoff=60,
+            seed=7,
+        )
+
+        independent, blocked = run.benchmarks
+        self.assertEqual(independent.roi_delta, blocked.roi_delta)
+        self.assertNotEqual(
+            (independent.roi_delta_ci_low, independent.roi_delta_ci_high),
+            (blocked.roi_delta_ci_low, blocked.roi_delta_ci_high),
+        )
+
     def test_export_chart_preserves_empty_result(self) -> None:
         run = run_walk_forward([], [60], train_size=5, test_size=2)
         with TemporaryDirectory() as directory:
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.13.0",
+                software_version="0.14.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -460,14 +489,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.13.0",
+                software_version="0.14.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.13.0",
+                software_version="0.14.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -476,8 +505,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 4)
-            self.assertEqual(manifest["software_version"], "0.13.0")
+            self.assertEqual(manifest["schema_version"], 5)
+            self.assertEqual(manifest["software_version"], "0.14.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -486,7 +515,13 @@ class WalkForwardTests(unittest.TestCase):
                 [row["block_size"] for row in manifest["block_size_robustness"]],
                 [1, 2],
             )
-            self.assertEqual(manifest["benchmarks"][0]["benchmark_cutoff"], 60)
+            self.assertEqual(
+                [row["bootstrap_block_size"] for row in manifest["benchmarks"]],
+                [1, 2],
+            )
+            self.assertTrue(
+                all(row["benchmark_cutoff"] == 60 for row in manifest["benchmarks"])
+            )
             self.assertEqual(
                 manifest["files"],
                 {

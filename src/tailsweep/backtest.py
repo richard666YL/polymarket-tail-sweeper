@@ -554,28 +554,29 @@ def run_walk_forward(
             fixed_spent = sum(row.spent for row in fixed_rows)
             adaptive_roi = sum(row.pnl for row in adaptive_rows) / adaptive_spent
             fixed_roi = sum(row.pnl for row in fixed_rows) / fixed_spent
-            ci_low, ci_high = _paired_bootstrap_roi_delta(
-                adaptive_rows,
-                fixed_rows,
-                samples=bootstrap_samples,
-                block_size=bootstrap_block_size,
-                seed=f"{seed}:{source}:walk-forward-benchmark:{benchmark_cutoff}",
-            )
-            benchmarks.append(
-                WalkForwardBenchmark(
-                    source_kind=source,
-                    benchmark_cutoff=benchmark_cutoff,
-                    test_markets=len(adaptive_rows),
-                    adaptive_roi=adaptive_roi,
-                    benchmark_roi=fixed_roi,
-                    roi_delta=adaptive_roi - fixed_roi,
-                    roi_delta_ci_low=ci_low,
-                    roi_delta_ci_high=ci_high,
-                    bootstrap_samples=bootstrap_samples,
-                    bootstrap_block_size=bootstrap_block_size,
-                    seed=seed,
+            for block_size in robustness_block_sizes:
+                ci_low, ci_high = _paired_bootstrap_roi_delta(
+                    adaptive_rows,
+                    fixed_rows,
+                    samples=bootstrap_samples,
+                    block_size=block_size,
+                    seed=f"{seed}:{source}:walk-forward-benchmark:{benchmark_cutoff}",
                 )
-            )
+                benchmarks.append(
+                    WalkForwardBenchmark(
+                        source_kind=source,
+                        benchmark_cutoff=benchmark_cutoff,
+                        test_markets=len(adaptive_rows),
+                        adaptive_roi=adaptive_roi,
+                        benchmark_roi=fixed_roi,
+                        roi_delta=adaptive_roi - fixed_roi,
+                        roi_delta_ci_low=ci_low,
+                        roi_delta_ci_high=ci_high,
+                        bootstrap_samples=bootstrap_samples,
+                        bootstrap_block_size=block_size,
+                        seed=seed,
+                    )
+                )
 
     return WalkForwardRun(
         candidate_cutoffs=cutoffs,
@@ -864,19 +865,21 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         )
     if run.benchmarks:
         lines.append(
-            "OOS paired benchmark source  fixed_cutoff  markets  adaptive_roi  "
-            "fixed_roi  delta_adaptive-fixed      delta_95%_ci"
+            "OOS paired benchmark source  fixed_cutoff  block_size  markets  "
+            "adaptive_roi  fixed_roi  delta_adaptive-fixed      delta_95%_ci"
         )
         for row in run.benchmarks:
             lines.append(
                 f"OOS benchmark {row.source_kind:<8} {row.benchmark_cutoff:>10}s  "
-                f"{row.test_markets:>7}  {row.adaptive_roi:>12.1%}  "
+                f"{row.bootstrap_block_size:>10}  {row.test_markets:>7}  "
+                f"{row.adaptive_roi:>12.1%}  "
                 f"{row.benchmark_roi:>9.1%}  {row.roi_delta:>20.1%}  "
                 f"[{row.roi_delta_ci_low:>7.1%}, {row.roi_delta_ci_high:>7.1%}]"
             )
         lines.append(
             "Benchmark note: the fixed cutoff is never tuned; adaptive and fixed rules use "
-            "the same OOS markets and paired moving-block resamples."
+            "the same OOS markets and paired moving-block resamples at every predeclared "
+            "block size."
         )
     lines.append(
         "Method: fixed rolling training window, non-overlapping test folds, cutoff selected "
