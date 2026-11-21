@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -339,6 +340,22 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(run.summaries, [])
         self.assertIn("No eligible walk-forward folds", format_walk_forward(run))
 
+    def test_export_chart_preserves_empty_result(self) -> None:
+        run = run_walk_forward([], [60], train_size=5, test_size=2)
+        with TemporaryDirectory() as directory:
+            _, _, chart = write_walk_forward_export(
+                run,
+                Path(directory),
+                software_version="0.11.0",
+                database_digest="0" * 64,
+                parameters={"cutoffs": [60]},
+            )
+            chart_text = chart.read_text(encoding="utf-8")
+            ET.fromstring(chart_text)
+            self.assertIn("No eligible walk-forward folds", chart_text)
+            self.assertNotIn("<polyline", chart_text)
+            self.assertNotIn("<circle", chart_text)
+
     def test_export_is_deterministic_and_records_provenance(self) -> None:
         results: list[Result] = []
         for index in range(6):
@@ -370,36 +387,48 @@ class WalkForwardTests(unittest.TestCase):
             database = root / "fixture.db"
             database.write_bytes(b"deterministic database fixture")
             digest = database_sha256(database)
-            first_manifest, first_folds = write_walk_forward_export(
+            first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.10.0",
+                software_version="0.11.0",
                 database_digest=digest,
                 parameters=parameters,
             )
-            second_manifest, second_folds = write_walk_forward_export(
+            second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.10.0",
+                software_version="0.11.0",
                 database_digest=digest,
                 parameters=parameters,
             )
 
             self.assertEqual(first_manifest.read_bytes(), second_manifest.read_bytes())
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
+            self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 1)
-            self.assertEqual(manifest["software_version"], "0.10.0")
+            self.assertEqual(manifest["schema_version"], 2)
+            self.assertEqual(manifest["software_version"], "0.11.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
             self.assertEqual(manifest["parameters"], parameters)
-            self.assertEqual(manifest["files"], {"folds": "walk_forward_folds.csv"})
+            self.assertEqual(
+                manifest["files"],
+                {
+                    "chart": "walk_forward_oos.svg",
+                    "folds": "walk_forward_folds.csv",
+                },
+            )
             self.assertNotIn("database_path", manifest)
             self.assertNotIn("generated_at", manifest)
             folds_text = first_folds.read_text(encoding="utf-8")
             self.assertTrue(folds_text.startswith("source_kind,fold,selected_cutoff,"))
             self.assertIn("official,1,10,", folds_text)
+            chart_text = first_chart.read_text(encoding="utf-8")
+            ET.fromstring(chart_text)
+            self.assertIn("cumulative OOS PnL", chart_text)
+            self.assertIn("cutoff 10s", chart_text)
+            self.assertIn("official fold 1", chart_text)
 
     def test_rejects_invalid_walk_forward_windows(self) -> None:
         with self.assertRaises(ValueError):

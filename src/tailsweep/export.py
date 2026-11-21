@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 from dataclasses import asdict
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,11 @@ FOLD_FIELDS = [
     "test_roi",
 ]
 
+CHART_WIDTH = 960
+CHART_HEIGHT = 560
+SOURCE_COLORS = ["#176B87", "#9A4D00", "#5B4B8A", "#2E7D32"]
+CUTOFF_COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00"]
+
 
 def database_sha256(path: Path) -> str:
     """Hash the exact SQLite input without exposing its contents or local path."""
@@ -35,6 +41,190 @@ def database_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _format_number(value: float) -> str:
+    return f"{value:.2f}"
+
+
+def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
+    """Render a dependency-free, deterministic SVG of aggregate OOS fold results."""
+    folds = sorted(run.folds, key=lambda row: (row.source_kind, row.fold))
+    title = "Paper-trading walk-forward: cumulative OOS PnL"
+    description = (
+        "Aggregate non-overlapping test-fold PnL. Marker color shows the cutoff "
+        "selected using the preceding training window."
+    )
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{CHART_WIDTH}" '
+            f'height="{CHART_HEIGHT}" viewBox="0 0 {CHART_WIDTH} {CHART_HEIGHT}" '
+            'role="img" aria-labelledby="chart-title chart-desc">'
+        ),
+        f'<title id="chart-title">{escape(title)}</title>',
+        f'<desc id="chart-desc">{escape(description)}</desc>',
+        '<rect width="100%" height="100%" fill="#FFFFFF"/>',
+        (
+            '<text x="60" y="48" font-family="sans-serif" font-size="24" '
+            f'font-weight="700" fill="#17202A">{escape(title)}</text>'
+        ),
+        (
+            '<text x="60" y="76" font-family="sans-serif" font-size="13" '
+            f'fill="#566573">{escape(description)}</text>'
+        ),
+    ]
+
+    if not folds:
+        lines.extend(
+            [
+                '<rect x="60" y="120" width="840" height="310" rx="8" '
+                'fill="#F7F9F9" stroke="#CCD1D1"/>',
+                '<text x="480" y="270" text-anchor="middle" font-family="sans-serif" '
+                'font-size="18" fill="#566573">No eligible walk-forward folds</text>',
+                '<text x="480" y="302" text-anchor="middle" font-family="sans-serif" '
+                'font-size="13" fill="#7B7D7D">No results were generated or filled in.</text>',
+                '</svg>',
+            ]
+        )
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return
+
+    series: dict[str, list[tuple[int, float, int, float]]] = {}
+    cumulative_by_source: dict[str, float] = {}
+    for fold in folds:
+        cumulative = cumulative_by_source.get(fold.source_kind, 0.0) + fold.test_pnl
+        cumulative_by_source[fold.source_kind] = cumulative
+        series.setdefault(fold.source_kind, []).append(
+            (fold.fold, cumulative, fold.selected_cutoff, fold.test_pnl)
+        )
+
+    left, right, top, bottom = 90.0, 925.0, 115.0, 425.0
+    plot_width = right - left
+    plot_height = bottom - top
+    max_fold = max(row.fold for row in folds)
+    values = [0.0] + [point[1] for points in series.values() for point in points]
+    y_min, y_max = min(values), max(values)
+    if y_min == y_max:
+        padding = max(1.0, abs(y_min) * 0.1)
+    else:
+        padding = (y_max - y_min) * 0.1
+    y_min -= padding
+    y_max += padding
+
+    def x_position(fold_number: int) -> float:
+        return left + (fold_number / max_fold) * plot_width
+
+    def y_position(value: float) -> float:
+        return bottom - ((value - y_min) / (y_max - y_min)) * plot_height
+
+    lines.append(
+        f'<rect x="{left:.1f}" y="{top:.1f}" width="{plot_width:.1f}" '
+        f'height="{plot_height:.1f}" fill="#FBFCFC" stroke="#D5D8DC"/>'
+    )
+    for tick in range(5):
+        value = y_min + tick * (y_max - y_min) / 4
+        y = y_position(value)
+        lines.append(
+            f'<line x1="{left:.1f}" y1="{y:.1f}" x2="{right:.1f}" y2="{y:.1f}" '
+            'stroke="#E5E7E9" stroke-width="1"/>'
+        )
+        lines.append(
+            f'<text x="{left - 10:.1f}" y="{y + 4:.1f}" text-anchor="end" '
+            f'font-family="sans-serif" font-size="11" fill="#5D6D7E">{_format_number(value)}</text>'
+        )
+    if y_min <= 0 <= y_max:
+        zero_y = y_position(0)
+        lines.append(
+            f'<line x1="{left:.1f}" y1="{zero_y:.1f}" x2="{right:.1f}" '
+            f'y2="{zero_y:.1f}" stroke="#7B7D7D" stroke-width="1.2"/>'
+        )
+
+    tick_step = max(1, (max_fold + 5) // 6)
+    x_ticks = list(range(0, max_fold + 1, tick_step))
+    if x_ticks[-1] != max_fold:
+        x_ticks.append(max_fold)
+    for fold_number in x_ticks:
+        x = x_position(fold_number)
+        lines.append(
+            f'<line x1="{x:.1f}" y1="{bottom:.1f}" x2="{x:.1f}" y2="{bottom + 5:.1f}" '
+            'stroke="#5D6D7E"/>'
+        )
+        lines.append(
+            f'<text x="{x:.1f}" y="{bottom + 20:.1f}" text-anchor="middle" '
+            f'font-family="sans-serif" font-size="11" fill="#5D6D7E">{fold_number}</text>'
+        )
+
+    source_colors = {
+        source: SOURCE_COLORS[index % len(SOURCE_COLORS)]
+        for index, source in enumerate(sorted(series))
+    }
+    cutoff_colors = {
+        cutoff: CUTOFF_COLORS[index % len(CUTOFF_COLORS)]
+        for index, cutoff in enumerate(run.candidate_cutoffs)
+    }
+    for source in sorted(series):
+        points = series[source]
+        coordinates = [(left, y_position(0.0))] + [
+            (x_position(fold), y_position(cumulative))
+            for fold, cumulative, _, _ in points
+        ]
+        points_text = " ".join(f"{x:.1f},{y:.1f}" for x, y in coordinates)
+        lines.append(
+            f'<polyline points="{points_text}" fill="none" '
+            f'stroke="{source_colors[source]}" stroke-width="2.5"/>'
+        )
+        for fold_number, cumulative, cutoff, fold_pnl in points:
+            x = x_position(fold_number)
+            y = y_position(cumulative)
+            tooltip = (
+                f"{source} fold {fold_number}: cutoff {cutoff}s, fold PnL "
+                f"{_format_number(fold_pnl)} USDC, cumulative "
+                f"{_format_number(cumulative)} USDC"
+            )
+            lines.append(
+                f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" '
+                f'fill="{cutoff_colors[cutoff]}" stroke="{source_colors[source]}" '
+                f'stroke-width="2"><title>{escape(tooltip)}</title></circle>'
+            )
+
+    lines.extend(
+        [
+            '<text x="508" y="474" text-anchor="middle" font-family="sans-serif" '
+            'font-size="12" fill="#34495E">Test fold</text>',
+            '<text x="22" y="270" text-anchor="middle" font-family="sans-serif" '
+            'font-size="12" fill="#34495E" transform="rotate(-90 22 270)">'
+            'Cumulative OOS PnL (USDC)</text>',
+        ]
+    )
+    legend_x = 90
+    for index, source in enumerate(sorted(series)):
+        x = legend_x + index * 150
+        lines.append(
+            f'<line x1="{x}" y1="505" x2="{x + 24}" y2="505" '
+            f'stroke="{source_colors[source]}" stroke-width="3"/>'
+        )
+        lines.append(
+            f'<text x="{x + 30}" y="509" font-family="sans-serif" font-size="11" '
+            f'fill="#34495E">{escape(source)}</text>'
+        )
+    cutoff_start = 420
+    for index, cutoff in enumerate(run.candidate_cutoffs):
+        x = cutoff_start + index * 105
+        lines.append(
+            f'<circle cx="{x}" cy="505" r="5" fill="{cutoff_colors[cutoff]}"/>'
+        )
+        lines.append(
+            f'<text x="{x + 10}" y="509" font-family="sans-serif" font-size="11" '
+            f'fill="#34495E">cutoff {cutoff}s</text>'
+        )
+    lines.append(
+        '<text x="480" y="542" text-anchor="middle" font-family="sans-serif" '
+        'font-size="11" fill="#7B7D7D">Aggregate fold results; no confidence band. '
+        'Exploratory until validated on sufficient real markets.</text>'
+    )
+    lines.append('</svg>')
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def write_walk_forward_export(
     run: WalkForwardRun,
     output_dir: Path,
@@ -42,21 +232,24 @@ def write_walk_forward_export(
     software_version: str,
     database_digest: str,
     parameters: dict[str, Any],
-) -> tuple[Path, Path]:
+) -> tuple[Path, Path, Path]:
     """Write deterministic aggregate research artifacts; never include raw market data."""
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = output_dir / "walk_forward_manifest.json"
     folds_path = output_dir / "walk_forward_folds.csv"
+    chart_path = output_dir / "walk_forward_oos.svg"
+
+    write_walk_forward_chart(run, chart_path)
 
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "software_version": software_version,
         "database_sha256": database_digest,
         "parameters": parameters,
         "candidate_cutoffs": list(run.candidate_cutoffs),
         "coverage": [asdict(row) for row in run.coverage],
         "summaries": [asdict(row) for row in run.summaries],
-        "files": {"folds": folds_path.name},
+        "files": {"chart": chart_path.name, "folds": folds_path.name},
     }
     manifest_path.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -69,4 +262,4 @@ def write_walk_forward_export(
         for fold in run.folds:
             writer.writerow(asdict(fold))
 
-    return manifest_path, folds_path
+    return manifest_path, folds_path, chart_path

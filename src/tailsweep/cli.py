@@ -177,7 +177,7 @@ def main() -> None:
         )
         print(format_walk_forward(run))
         if args.export_dir:
-            manifest_path, folds_path = write_walk_forward_export(
+            manifest_path, folds_path, chart_path = write_walk_forward_export(
                 run,
                 Path(args.export_dir),
                 software_version=__version__,
@@ -193,7 +193,7 @@ def main() -> None:
                     "seed": args.seed,
                 },
             )
-            print(f"exported={manifest_path},{folds_path}")
+            print(f"exported={manifest_path},{folds_path},{chart_path}")
 
 
 if __name__ == "__main__":
