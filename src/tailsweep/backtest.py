@@ -10,6 +10,7 @@ from pathlib import Path
 from .orderbook import simulate_buy
 
 MAX_EXECUTION_WAIT_MS = 2_000
+MARKET_INTERVAL_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,13 @@ class WalkForwardCoverage:
     common_markets: int
     excluded_incomplete: int
     complete_case_rate: float | None
+    timeline_start_ts: int | None
+    timeline_end_ts: int | None
+    observed_time_slots: int
+    expected_time_slots: int
+    missing_time_slots: int
+    irregular_time_slots: int
+    timeline_coverage_rate: float | None
 
 
 @dataclass(frozen=True)
@@ -460,6 +468,30 @@ def run_walk_forward(
         slug_sets = [set(rows) for rows in by_cutoff.values()]
         any_cutoff_slugs = set.union(*slug_sets)
         common_slugs = set.intersection(*slug_sets)
+        observed_timestamps = sorted(
+            {
+                row.market_start_ts
+                for rows in by_cutoff.values()
+                for row in rows.values()
+            }
+        )
+        if observed_timestamps:
+            timeline_start = observed_timestamps[0]
+            timeline_end = observed_timestamps[-1]
+            expected_time_slots = (
+                (timeline_end - timeline_start) // MARKET_INTERVAL_SECONDS + 1
+            )
+            on_grid_slots = sum(
+                (timestamp - timeline_start) % MARKET_INTERVAL_SECONDS == 0
+                for timestamp in observed_timestamps
+            )
+            missing_time_slots = expected_time_slots - on_grid_slots
+            irregular_time_slots = len(observed_timestamps) - on_grid_slots
+            timeline_coverage_rate = on_grid_slots / expected_time_slots
+        else:
+            timeline_start = timeline_end = None
+            expected_time_slots = missing_time_slots = irregular_time_slots = 0
+            timeline_coverage_rate = None
         ordered_slugs = sorted(
             common_slugs,
             key=lambda slug: by_cutoff[cutoffs[0]][slug].market_start_ts,
@@ -476,6 +508,13 @@ def run_walk_forward(
                     if any_cutoff_slugs
                     else None
                 ),
+                timeline_start_ts=timeline_start,
+                timeline_end_ts=timeline_end,
+                observed_time_slots=len(observed_timestamps),
+                expected_time_slots=expected_time_slots,
+                missing_time_slots=missing_time_slots,
+                irregular_time_slots=irregular_time_slots,
+                timeline_coverage_rate=timeline_coverage_rate,
             )
         )
 
@@ -894,15 +933,24 @@ def format_walk_forward(run: WalkForwardRun) -> str:
     """Format fold-level and aggregate out-of-sample walk-forward results."""
     coverage_parts = []
     for row in run.coverage:
-        rate = (
+        complete_case_rate = (
             "n/a"
             if row.complete_case_rate is None
             else f"{row.complete_case_rate:.1%}"
         )
+        timeline_rate = (
+            "n/a"
+            if row.timeline_coverage_rate is None
+            else f"{row.timeline_coverage_rate:.1%}"
+        )
         coverage_parts.append(
             f"{row.source_kind}={row.common_markets}/{row.any_cutoff_markets} "
-            f"complete ({rate}), excluded={row.excluded_incomplete}, "
-            f"required_cutoffs={row.required_cutoffs}"
+            f"complete ({complete_case_rate}), excluded={row.excluded_incomplete}, "
+            f"required_cutoffs={row.required_cutoffs}, "
+            f"timeline={row.expected_time_slots - row.missing_time_slots}/"
+            f"{row.expected_time_slots} covered ({timeline_rate}), "
+            f"missing_slots={row.missing_time_slots}, "
+            f"irregular_slots={row.irregular_time_slots}"
         )
     coverage = "; ".join(coverage_parts)
     if not run.folds:

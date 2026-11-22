@@ -327,8 +327,16 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(run.coverage[0].excluded_incomplete, 0)
         self.assertEqual(run.coverage[0].required_cutoffs, 2)
         self.assertEqual(run.coverage[0].complete_case_rate, 1.0)
+        self.assertEqual(run.coverage[0].timeline_start_ts, 1_000)
+        self.assertEqual(run.coverage[0].timeline_end_ts, 2_500)
+        self.assertEqual(run.coverage[0].observed_time_slots, 6)
+        self.assertEqual(run.coverage[0].expected_time_slots, 6)
+        self.assertEqual(run.coverage[0].missing_time_slots, 0)
+        self.assertEqual(run.coverage[0].irregular_time_slots, 0)
+        self.assertEqual(run.coverage[0].timeline_coverage_rate, 1.0)
         self.assertEqual(run.coverage[1].common_markets, 0)
         self.assertIsNone(run.coverage[1].complete_case_rate)
+        self.assertIsNone(run.coverage[1].timeline_coverage_rate)
         self.assertEqual(len(run.summaries), 1)
         summary = run.summaries[0]
         self.assertAlmostEqual(summary.roi, -0.20)
@@ -413,6 +421,57 @@ class WalkForwardTests(unittest.TestCase):
         report = format_walk_forward(run)
         self.assertIn("official=5/6 complete (83.3%)", report)
         self.assertIn("excluded=1, required_cutoffs=2", report)
+
+    def test_reports_timeline_gaps_hidden_by_complete_case_rate(self) -> None:
+        results: list[Result] = []
+        for index in (0, 1, 3, 4, 5):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, 1))
+            results.append(self._result(start_ts, 60, 1))
+
+        run = run_walk_forward(
+            results,
+            [10, 60],
+            train_size=3,
+            test_size=1,
+            bootstrap_samples=100,
+            seed=42,
+        )
+
+        coverage = run.coverage[0]
+        self.assertEqual(coverage.complete_case_rate, 1.0)
+        self.assertEqual(coverage.observed_time_slots, 5)
+        self.assertEqual(coverage.expected_time_slots, 6)
+        self.assertEqual(coverage.missing_time_slots, 1)
+        self.assertEqual(coverage.irregular_time_slots, 0)
+        self.assertAlmostEqual(coverage.timeline_coverage_rate, 5 / 6)
+        report = format_walk_forward(run)
+        self.assertIn("timeline=5/6 covered (83.3%)", report)
+        self.assertIn("missing_slots=1, irregular_slots=0", report)
+
+    def test_reports_timestamps_outside_the_five_minute_grid(self) -> None:
+        results: list[Result] = []
+        for start_ts in (1_000, 1_300, 1_650, 1_900, 2_200):
+            results.append(self._result(start_ts, 60, 1))
+
+        run = run_walk_forward(
+            results,
+            [60],
+            train_size=3,
+            test_size=1,
+            bootstrap_samples=100,
+            seed=42,
+        )
+
+        coverage = run.coverage[0]
+        self.assertEqual(coverage.observed_time_slots, 5)
+        self.assertEqual(coverage.expected_time_slots, 5)
+        self.assertEqual(coverage.missing_time_slots, 1)
+        self.assertEqual(coverage.irregular_time_slots, 1)
+        self.assertAlmostEqual(coverage.timeline_coverage_rate, 4 / 5)
+        report = format_walk_forward(run)
+        self.assertIn("timeline=4/5 covered (80.0%)", report)
+        self.assertIn("missing_slots=1, irregular_slots=1", report)
 
     def test_benchmark_can_be_outside_adaptive_candidates(self) -> None:
         results: list[Result] = []
@@ -546,7 +605,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.17.0",
+                software_version="0.18.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -596,14 +655,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.17.0",
+                software_version="0.18.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.17.0",
+                software_version="0.18.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -612,8 +671,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 8)
-            self.assertEqual(manifest["software_version"], "0.17.0")
+            self.assertEqual(manifest["schema_version"], 9)
+            self.assertEqual(manifest["software_version"], "0.18.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -625,8 +684,15 @@ class WalkForwardTests(unittest.TestCase):
                     "common_markets": 6,
                     "complete_case_rate": 1.0,
                     "excluded_incomplete": 0,
+                    "expected_time_slots": 6,
+                    "irregular_time_slots": 0,
+                    "missing_time_slots": 0,
+                    "observed_time_slots": 6,
                     "required_cutoffs": 2,
                     "source_kind": "official",
+                    "timeline_coverage_rate": 1.0,
+                    "timeline_end_ts": 2_500,
+                    "timeline_start_ts": 1_000,
                 },
             )
             self.assertEqual(
