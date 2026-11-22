@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import math
 import sys
 from pathlib import Path
 
@@ -69,6 +70,12 @@ def _parser() -> argparse.ArgumentParser:
         "--benchmark-cutoff",
         type=int,
         help="predeclared fixed cutoff for paired OOS comparison",
+    )
+    walk_forward.add_argument(
+        "--min-roi-improvement-bps",
+        type=float,
+        default=0.0,
+        help="predeclared minimum adaptive ROI improvement over the fixed benchmark",
     )
     walk_forward.add_argument("--seed", type=int, default=1729)
     walk_forward.add_argument(
@@ -171,6 +178,17 @@ def main() -> None:
             raise SystemExit("--bootstrap-block-size must be positive")
         if args.benchmark_cutoff is not None and not 1 <= args.benchmark_cutoff < 300:
             raise SystemExit("--benchmark-cutoff must be between 1 and 299 seconds")
+        if (
+            not math.isfinite(args.min_roi_improvement_bps)
+            or args.min_roi_improvement_bps < 0
+        ):
+            raise SystemExit(
+                "--min-roi-improvement-bps must be finite and non-negative"
+            )
+        if args.min_roi_improvement_bps > 0 and args.benchmark_cutoff is None:
+            raise SystemExit(
+                "--min-roi-improvement-bps requires --benchmark-cutoff"
+            )
         robustness_block_sizes = None
         if args.bootstrap_block_sizes is not None:
             robustness_block_sizes = [
@@ -199,6 +217,7 @@ def main() -> None:
             bootstrap_block_size=args.bootstrap_block_size,
             bootstrap_block_sizes=robustness_block_sizes,
             benchmark_cutoff=args.benchmark_cutoff,
+            minimum_roi_improvement=args.min_roi_improvement_bps / 10_000,
             seed=args.seed,
         )
         print(format_walk_forward(run))
@@ -221,6 +240,7 @@ def main() -> None:
                         | {args.bootstrap_block_size}
                     ),
                     "benchmark_cutoff": args.benchmark_cutoff,
+                    "minimum_roi_improvement_bps": args.min_roi_improvement_bps,
                     "seed": args.seed,
                 },
             )
@@ -229,4 +249,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

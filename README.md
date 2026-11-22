@@ -112,11 +112,14 @@ tailsweep walk-forward --cutoffs 60,30,10 \
 
 ```bash
 tailsweep walk-forward --cutoffs 60,30,10 --benchmark-cutoff 60 \
+  --min-roi-improvement-bps 100 \
   --train-markets 120 --test-markets 24 \
   --bootstrap-block-size 12 --bootstrap-samples 10000 --seed 1729
 ```
 
 报告给出自适应 ROI、固定规则 ROI、`adaptive - fixed` 差值及配对移动区块 bootstrap 95% 区间。若同时设置 `--bootstrap-block-sizes`，每个预声明长度都会使用同一批配对市场分别计算差值区间；点估计保持不变，从而检查“自适应优于固定规则”的结论是否依赖某个时间相关假设。基准 cutoff 可以不在自适应候选集中，但会加入 complete-case 支持条件，确保两条规则使用同一批市场；这可能减少可用样本，报告中的覆盖数会反映该影响。基准与区块长度必须在查看结果前声明，不能事后只保留最有利组合。差值区间仍以已经实现的 cutoff 选择路径为条件，不包含完整的模型选择不确定性。
+
+`--min-roi-improvement-bps` 增加事前声明的经济显著性门槛：`100` bps 表示自适应规则的聚合 ROI 至少应比固定规则高 1 个百分点。报告把配对差值及其 95% 区间减去该门槛，只有整个区间高于零才标记为 `above_hurdle`；整个区间低于零标记为 `below_hurdle`，跨越零则为 `inconclusive`。门槛必须与 `--benchmark-cutoff` 同时使用，并在查看结果前基于研究设计确定，不能事后调到刚好通过。它用于区分统计显著性与足以支持额外自适应复杂度的效果大小，并不声称是实际手续费、滑点或模型风险的估计；本项目仍只做 paper-trading，真实经济含义有待更多真实数据验证。
 
 若共同样本不足 `train + test`，命令只报告实际覆盖数并明确显示没有可用折，不生成或填补实验结果。少于 20 个样本外市场会标记为探索性。训练/测试长度、候选 cutoff 和 bootstrap 区块长度应在查看样本外表现前预先确定；walk-forward 能减少参数选择泄漏，但不能消除市场制度变化、缺失数据或多重研究假设带来的偏差。
 

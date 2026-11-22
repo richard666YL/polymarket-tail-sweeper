@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import sqlite3
 from dataclasses import dataclass
@@ -142,6 +143,11 @@ class WalkForwardBenchmark:
     roi_delta: float
     roi_delta_ci_low: float
     roi_delta_ci_high: float
+    minimum_roi_improvement: float
+    excess_over_hurdle: float
+    excess_ci_low: float
+    excess_ci_high: float
+    hurdle_status: str
     bootstrap_samples: int
     bootstrap_block_size: int
     seed: int
@@ -390,6 +396,7 @@ def run_walk_forward(
     bootstrap_block_size: int = 1,
     bootstrap_block_sizes: list[int] | None = None,
     benchmark_cutoff: int | None = None,
+    minimum_roi_improvement: float = 0.0,
     seed: int = 1729,
 ) -> WalkForwardRun:
     """Select the best cutoff on rolling history and evaluate non-overlapping future folds."""
@@ -404,6 +411,10 @@ def run_walk_forward(
         raise ValueError("bootstrap_block_size must be positive")
     if benchmark_cutoff is not None and not 1 <= benchmark_cutoff < 300:
         raise ValueError("benchmark_cutoff must be between 1 and 299")
+    if not math.isfinite(minimum_roi_improvement) or minimum_roi_improvement < 0:
+        raise ValueError("minimum_roi_improvement must be finite and non-negative")
+    if minimum_roi_improvement > 0 and benchmark_cutoff is None:
+        raise ValueError("minimum_roi_improvement requires benchmark_cutoff")
     requested_block_sizes = (
         [bootstrap_block_size]
         if bootstrap_block_sizes is None
@@ -562,6 +573,16 @@ def run_walk_forward(
                     block_size=block_size,
                     seed=f"{seed}:{source}:walk-forward-benchmark:{benchmark_cutoff}",
                 )
+                roi_delta = adaptive_roi - fixed_roi
+                excess = roi_delta - minimum_roi_improvement
+                excess_ci_low = ci_low - minimum_roi_improvement
+                excess_ci_high = ci_high - minimum_roi_improvement
+                if excess_ci_low > 0:
+                    hurdle_status = "above_hurdle"
+                elif excess_ci_high < 0:
+                    hurdle_status = "below_hurdle"
+                else:
+                    hurdle_status = "inconclusive"
                 benchmarks.append(
                     WalkForwardBenchmark(
                         source_kind=source,
@@ -569,9 +590,14 @@ def run_walk_forward(
                         test_markets=len(adaptive_rows),
                         adaptive_roi=adaptive_roi,
                         benchmark_roi=fixed_roi,
-                        roi_delta=adaptive_roi - fixed_roi,
+                        roi_delta=roi_delta,
                         roi_delta_ci_low=ci_low,
                         roi_delta_ci_high=ci_high,
+                        minimum_roi_improvement=minimum_roi_improvement,
+                        excess_over_hurdle=excess,
+                        excess_ci_low=excess_ci_low,
+                        excess_ci_high=excess_ci_high,
+                        hurdle_status=hurdle_status,
                         bootstrap_samples=bootstrap_samples,
                         bootstrap_block_size=block_size,
                         seed=seed,
@@ -740,7 +766,6 @@ def format_report(
     )
     return "\n".join(lines)
 
-
 def format_eligibility_report(rows: list[Eligibility]) -> str:
     """Show why resolved market/source/cutoff opportunities were excluded."""
     lines = [
@@ -866,20 +891,24 @@ def format_walk_forward(run: WalkForwardRun) -> str:
     if run.benchmarks:
         lines.append(
             "OOS paired benchmark source  fixed_cutoff  block_size  markets  "
-            "adaptive_roi  fixed_roi  delta_adaptive-fixed      delta_95%_ci"
+            "adaptive_roi  fixed_roi  delta  hurdle  excess      excess_95%_ci  status"
         )
         for row in run.benchmarks:
             lines.append(
                 f"OOS benchmark {row.source_kind:<8} {row.benchmark_cutoff:>10}s  "
                 f"{row.bootstrap_block_size:>10}  {row.test_markets:>7}  "
                 f"{row.adaptive_roi:>12.1%}  "
-                f"{row.benchmark_roi:>9.1%}  {row.roi_delta:>20.1%}  "
-                f"[{row.roi_delta_ci_low:>7.1%}, {row.roi_delta_ci_high:>7.1%}]"
+                f"{row.benchmark_roi:>9.1%}  {row.roi_delta:>6.1%}  "
+                f"{row.minimum_roi_improvement:>7.1%}  "
+                f"{row.excess_over_hurdle:>7.1%}  "
+                f"[{row.excess_ci_low:>7.1%}, {row.excess_ci_high:>7.1%}]  "
+                f"{row.hurdle_status}"
             )
         lines.append(
             "Benchmark note: the fixed cutoff is never tuned; adaptive and fixed rules use "
             "the same OOS markets and paired moving-block resamples at every predeclared "
-            "block size."
+            "block size. Hurdle status compares the paired 95% interval with a predeclared "
+            "minimum ROI improvement, not an estimated trading cost."
         )
     lines.append(
         "Method: fixed rolling training window, non-overlapping test folds, cutoff selected "
@@ -895,4 +924,3 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         )
     lines.append(f"Common-support markets before splitting: {coverage}.")
     return "\n".join(lines)
-

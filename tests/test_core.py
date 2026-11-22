@@ -299,6 +299,7 @@ class WalkForwardTests(unittest.TestCase):
             bootstrap_block_size=2,
             bootstrap_block_sizes=[1, 2],
             benchmark_cutoff=60,
+            minimum_roi_improvement=0.01,
             seed=42,
         )
         repeated = run_walk_forward(
@@ -310,6 +311,7 @@ class WalkForwardTests(unittest.TestCase):
             bootstrap_block_size=2,
             bootstrap_block_sizes=[2, 1],
             benchmark_cutoff=60,
+            minimum_roi_improvement=0.01,
             seed=42,
         )
         self.assertEqual(run, repeated)
@@ -338,6 +340,13 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(benchmark.roi_delta, -0.24)
         self.assertAlmostEqual(benchmark.roi_delta_ci_low, -0.24)
         self.assertAlmostEqual(benchmark.roi_delta_ci_high, -0.24)
+        self.assertTrue(
+            all(row.minimum_roi_improvement == 0.01 for row in run.benchmarks)
+        )
+        self.assertAlmostEqual(benchmark.excess_over_hurdle, -0.25)
+        self.assertAlmostEqual(benchmark.excess_ci_low, -0.25)
+        self.assertAlmostEqual(benchmark.excess_ci_high, -0.25)
+        self.assertEqual(benchmark.hurdle_status, "below_hurdle")
         self.assertEqual(fold.benchmark_cutoff, 60)
         self.assertAlmostEqual(fold.benchmark_test_roi, 0.04)
 
@@ -353,6 +362,8 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIn("OOS paired benchmark", report)
         self.assertIn("same OOS markets", report)
         self.assertIn("every predeclared block size", report)
+        self.assertIn("below_hurdle", report)
+        self.assertIn("not an estimated trading cost", report)
 
     def test_reports_insufficient_history_without_fabricating_folds(self) -> None:
         results = [self._result(1_000 + index * 300, 60, 1) for index in range(6)]
@@ -383,6 +394,32 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(run.coverage[0].common_markets, 6)
         self.assertEqual(run.benchmarks[0].benchmark_cutoff, 60)
         self.assertAlmostEqual(run.benchmarks[0].roi_delta, -0.24)
+
+    def test_benchmark_requires_economic_hurdle_with_statistical_support(self) -> None:
+        results: list[Result] = []
+        for index in range(6):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, 1))
+            results.append(self._result(start_ts, 60, 0))
+
+        run = run_walk_forward(
+            results,
+            [10],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=100,
+            benchmark_cutoff=60,
+            minimum_roi_improvement=0.02,
+            seed=42,
+        )
+
+        benchmark = run.benchmarks[0]
+        self.assertAlmostEqual(benchmark.roi_delta, 0.04)
+        self.assertAlmostEqual(benchmark.minimum_roi_improvement, 0.02)
+        self.assertAlmostEqual(benchmark.excess_over_hurdle, 0.02)
+        self.assertAlmostEqual(benchmark.excess_ci_low, 0.02)
+        self.assertAlmostEqual(benchmark.excess_ci_high, 0.02)
+        self.assertEqual(benchmark.hurdle_status, "above_hurdle")
 
     def test_block_size_robustness_changes_only_uncertainty(self) -> None:
         pnl_path = [1, 1, 1, 1, 10, 10, 10, -2, -2, -2, -2, -2]
@@ -441,7 +478,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.14.0",
+                software_version="0.15.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -466,6 +503,7 @@ class WalkForwardTests(unittest.TestCase):
             bootstrap_block_size=2,
             bootstrap_block_sizes=[1, 2],
             benchmark_cutoff=60,
+            minimum_roi_improvement=0.01,
             seed=42,
         )
         parameters = {
@@ -478,6 +516,7 @@ class WalkForwardTests(unittest.TestCase):
             "bootstrap_block_size": 2,
             "bootstrap_block_sizes": [1, 2],
             "benchmark_cutoff": 60,
+            "minimum_roi_improvement_bps": 100.0,
             "seed": 42,
         }
 
@@ -489,14 +528,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.14.0",
+                software_version="0.15.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.14.0",
+                software_version="0.15.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -505,8 +544,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 5)
-            self.assertEqual(manifest["software_version"], "0.14.0")
+            self.assertEqual(manifest["schema_version"], 6)
+            self.assertEqual(manifest["software_version"], "0.15.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -521,6 +560,13 @@ class WalkForwardTests(unittest.TestCase):
             )
             self.assertTrue(
                 all(row["benchmark_cutoff"] == 60 for row in manifest["benchmarks"])
+            )
+            self.assertTrue(
+                all(
+                    row["minimum_roi_improvement"] == 0.01
+                    and row["hurdle_status"] == "below_hurdle"
+                    for row in manifest["benchmarks"]
+                )
             )
             self.assertEqual(
                 manifest["files"],
@@ -566,8 +612,23 @@ class WalkForwardTests(unittest.TestCase):
             run_walk_forward(
                 [], [60], train_size=1, test_size=1, benchmark_cutoff=0
             )
+        with self.assertRaises(ValueError):
+            run_walk_forward(
+                [],
+                [60],
+                train_size=1,
+                test_size=1,
+                minimum_roi_improvement=-0.01,
+            )
+        with self.assertRaises(ValueError):
+            run_walk_forward(
+                [],
+                [60],
+                train_size=1,
+                test_size=1,
+                minimum_roi_improvement=0.01,
+            )
 
 
 if __name__ == "__main__":
     unittest.main()
-
