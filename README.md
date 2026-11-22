@@ -93,6 +93,12 @@ tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
 
 样本外 ROI 区间只对各非重叠测试折实际执行的市场按时间排序，并使用与主回测相同的圆形移动区块 bootstrap；训练市场不会混入区间。该区间以每折已经选定的 cutoff 为条件，不在每次 bootstrap 中重新执行参数选择，因此刻画的是已实现样本外路径的不确定性，而不是完整的模型选择不确定性。cutoff 选择次数用于检查参数是否在不同训练窗中频繁跳变。
 
+### complete-case 覆盖损失
+
+要求所有候选 cutoff 都有可比结果能避免不同参数使用不同市场，但完整样本筛选本身也可能引入选择偏差。报告会比较“至少在一个所需 cutoff 有结果”的市场数与“所有所需 cutoff 都有结果”的共同市场数，并给出排除数和完整率；若启用固定基准，基准 cutoff 也计入所需集合。零个已观测市场时完整率显示为 `n/a`，不会伪造 0% 或 100%。
+
+该分母只能覆盖至少在一个所需 cutoff 出现的市场，无法识别所有 cutoff 都同时缺失、因采集器停机而完全未进入结果集的市场。因此低完整率是数据质量警告，高完整率也不能证明不存在缺失偏差。诊断会写入确定性 manifest，便于在研究报告中披露 complete-case 筛选造成的样本损失；它不会填补或推断缺失结果。
+
 ### cutoff 选择稳定性
 
 相同的 cutoff 选择次数可能对应完全不同的时间路径：参数可以长期稳定后只切换一次，也可以每折来回跳变。报告因此按测试折的真实时间顺序计算 `switches / switch_opportunities`、切换率、使用过的 cutoff 数量和最长连续保持折数。只有一折时没有切换机会，切换率显示为 `n/a`，不会错误地报告为 0%。
@@ -140,7 +146,7 @@ tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
   --export-dir reports/walk-forward-v1
 ```
 
-- `walk_forward_manifest.json` 记录软件版本、全部方法参数、输入数据库 SHA-256、共同样本覆盖、cutoff 选择稳定性及样本外汇总；
+- `walk_forward_manifest.json` 记录软件版本、全部方法参数、输入数据库 SHA-256、complete-case 覆盖损失、cutoff 选择稳定性及样本外汇总；
 - `walk_forward_folds.csv` 记录每折的训练/测试边界、冻结的 cutoff、样本外结果及可选固定基准结果；
 - `walk_forward_oos.svg` 画出各参考源的累计样本外 PnL 路径，点的颜色表示每折仅由过去训练窗选出的 cutoff；SVG 不依赖额外绘图库，可直接用于研究附录；
 - 不写入原始盘口、参考价格、密钥、数据库路径或墙上时钟时间。相同数据库、代码与参数会生成字节一致的文件；

@@ -82,7 +82,11 @@ class LatencySweepRow:
 @dataclass(frozen=True)
 class WalkForwardCoverage:
     source_kind: str
+    required_cutoffs: int
+    any_cutoff_markets: int
     common_markets: int
+    excluded_incomplete: int
+    complete_case_rate: float | None
 
 
 @dataclass(frozen=True)
@@ -453,13 +457,26 @@ def run_walk_forward(
             }
             for cutoff in support_cutoffs
         }
-        common_slugs = set.intersection(*(set(rows) for rows in by_cutoff.values()))
+        slug_sets = [set(rows) for rows in by_cutoff.values()]
+        any_cutoff_slugs = set.union(*slug_sets)
+        common_slugs = set.intersection(*slug_sets)
         ordered_slugs = sorted(
             common_slugs,
             key=lambda slug: by_cutoff[cutoffs[0]][slug].market_start_ts,
         )
         coverage.append(
-            WalkForwardCoverage(source_kind=source, common_markets=len(ordered_slugs))
+            WalkForwardCoverage(
+                source_kind=source,
+                required_cutoffs=len(support_cutoffs),
+                any_cutoff_markets=len(any_cutoff_slugs),
+                common_markets=len(ordered_slugs),
+                excluded_incomplete=len(any_cutoff_slugs) - len(ordered_slugs),
+                complete_case_rate=(
+                    len(ordered_slugs) / len(any_cutoff_slugs)
+                    if any_cutoff_slugs
+                    else None
+                ),
+            )
         )
 
         cursor = train_size
@@ -875,9 +892,19 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
 
 def format_walk_forward(run: WalkForwardRun) -> str:
     """Format fold-level and aggregate out-of-sample walk-forward results."""
-    coverage = ", ".join(
-        f"{row.source_kind}={row.common_markets}" for row in run.coverage
-    )
+    coverage_parts = []
+    for row in run.coverage:
+        rate = (
+            "n/a"
+            if row.complete_case_rate is None
+            else f"{row.complete_case_rate:.1%}"
+        )
+        coverage_parts.append(
+            f"{row.source_kind}={row.common_markets}/{row.any_cutoff_markets} "
+            f"complete ({rate}), excluded={row.excluded_incomplete}, "
+            f"required_cutoffs={row.required_cutoffs}"
+        )
+    coverage = "; ".join(coverage_parts)
     if not run.folds:
         return (
             "No eligible walk-forward folds. "

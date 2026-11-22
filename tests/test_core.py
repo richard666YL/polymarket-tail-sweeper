@@ -323,7 +323,12 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(fold.test_roi, -0.20)
         self.assertLess(fold.train_end_ts, fold.test_start_ts)
         self.assertEqual(run.coverage[0].common_markets, 6)
+        self.assertEqual(run.coverage[0].any_cutoff_markets, 6)
+        self.assertEqual(run.coverage[0].excluded_incomplete, 0)
+        self.assertEqual(run.coverage[0].required_cutoffs, 2)
+        self.assertEqual(run.coverage[0].complete_case_rate, 1.0)
         self.assertEqual(run.coverage[1].common_markets, 0)
+        self.assertIsNone(run.coverage[1].complete_case_rate)
         self.assertEqual(len(run.summaries), 1)
         summary = run.summaries[0]
         self.assertAlmostEqual(summary.roi, -0.20)
@@ -381,6 +386,33 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(run.folds, [])
         self.assertEqual(run.summaries, [])
         self.assertIn("No eligible walk-forward folds", format_walk_forward(run))
+
+    def test_reports_complete_case_coverage_attrition(self) -> None:
+        results: list[Result] = []
+        for index in range(6):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, 1))
+            if index < 5:
+                results.append(self._result(start_ts, 60, 1))
+
+        run = run_walk_forward(
+            results,
+            [10, 60],
+            train_size=4,
+            test_size=1,
+            bootstrap_samples=100,
+            seed=42,
+        )
+
+        coverage = run.coverage[0]
+        self.assertEqual(coverage.required_cutoffs, 2)
+        self.assertEqual(coverage.any_cutoff_markets, 6)
+        self.assertEqual(coverage.common_markets, 5)
+        self.assertEqual(coverage.excluded_incomplete, 1)
+        self.assertAlmostEqual(coverage.complete_case_rate, 5 / 6)
+        report = format_walk_forward(run)
+        self.assertIn("official=5/6 complete (83.3%)", report)
+        self.assertIn("excluded=1, required_cutoffs=2", report)
 
     def test_benchmark_can_be_outside_adaptive_candidates(self) -> None:
         results: list[Result] = []
@@ -514,7 +546,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.16.0",
+                software_version="0.17.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -564,14 +596,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.16.0",
+                software_version="0.17.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.16.0",
+                software_version="0.17.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -580,12 +612,23 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 7)
-            self.assertEqual(manifest["software_version"], "0.16.0")
+            self.assertEqual(manifest["schema_version"], 8)
+            self.assertEqual(manifest["software_version"], "0.17.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
             self.assertEqual(manifest["parameters"], parameters)
+            self.assertEqual(
+                manifest["coverage"][0],
+                {
+                    "any_cutoff_markets": 6,
+                    "common_markets": 6,
+                    "complete_case_rate": 1.0,
+                    "excluded_incomplete": 0,
+                    "required_cutoffs": 2,
+                    "source_kind": "official",
+                },
+            )
             self.assertEqual(
                 manifest["selection_stability"],
                 [
