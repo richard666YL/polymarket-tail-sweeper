@@ -331,6 +331,13 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(summary.roi_ci_high, -0.20)
         self.assertEqual([row.block_size for row in run.robustness], [1, 2])
         self.assertTrue(all(row.roi == summary.roi for row in run.robustness))
+        stability = run.selection_stability[0]
+        self.assertEqual(stability.folds, 1)
+        self.assertEqual(stability.unique_cutoffs, 1)
+        self.assertEqual(stability.switches, 0)
+        self.assertEqual(stability.switch_opportunities, 0)
+        self.assertIsNone(stability.switch_rate)
+        self.assertEqual(stability.longest_run, 1)
         self.assertEqual(
             [row.bootstrap_block_size for row in run.benchmarks], [1, 2]
         )
@@ -364,6 +371,8 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIn("every predeclared block size", report)
         self.assertIn("below_hurdle", report)
         self.assertIn("not an estimated trading cost", report)
+        self.assertIn("Selection stability official", report)
+        self.assertIn("switch_rate=n/a", report)
 
     def test_reports_insufficient_history_without_fabricating_folds(self) -> None:
         results = [self._result(1_000 + index * 300, 60, 1) for index in range(6)]
@@ -420,6 +429,33 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(benchmark.excess_ci_low, 0.02)
         self.assertAlmostEqual(benchmark.excess_ci_high, 0.02)
         self.assertEqual(benchmark.hurdle_status, "above_hurdle")
+
+    def test_selection_stability_preserves_temporal_order(self) -> None:
+        results: list[Result] = []
+        adaptive_path = [5, 5, -5, -5, 5, 5]
+        for index, adaptive_pnl in enumerate(adaptive_path):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, adaptive_pnl))
+            results.append(self._result(start_ts, 60, 0))
+
+        run = run_walk_forward(
+            results,
+            [10, 60],
+            train_size=2,
+            test_size=1,
+            bootstrap_samples=100,
+            seed=42,
+        )
+
+        self.assertEqual([row.selected_cutoff for row in run.folds], [10, 10, 60, 10])
+        stability = run.selection_stability[0]
+        self.assertEqual(stability.folds, 4)
+        self.assertEqual(stability.unique_cutoffs, 2)
+        self.assertEqual(stability.switches, 2)
+        self.assertEqual(stability.switch_opportunities, 3)
+        self.assertAlmostEqual(stability.switch_rate, 2 / 3)
+        self.assertEqual(stability.longest_run, 2)
+        self.assertIn("switches=2/3", format_walk_forward(run))
 
     def test_block_size_robustness_changes_only_uncertainty(self) -> None:
         pnl_path = [1, 1, 1, 1, 10, 10, 10, -2, -2, -2, -2, -2]
@@ -478,7 +514,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.15.0",
+                software_version="0.16.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -528,14 +564,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.15.0",
+                software_version="0.16.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.15.0",
+                software_version="0.16.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -544,12 +580,26 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 6)
-            self.assertEqual(manifest["software_version"], "0.15.0")
+            self.assertEqual(manifest["schema_version"], 7)
+            self.assertEqual(manifest["software_version"], "0.16.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
             self.assertEqual(manifest["parameters"], parameters)
+            self.assertEqual(
+                manifest["selection_stability"],
+                [
+                    {
+                        "folds": 1,
+                        "longest_run": 1,
+                        "source_kind": "official",
+                        "switch_opportunities": 0,
+                        "switch_rate": None,
+                        "switches": 0,
+                        "unique_cutoffs": 1,
+                    }
+                ],
+            )
             self.assertEqual(
                 [row["block_size"] for row in manifest["block_size_robustness"]],
                 [1, 2],

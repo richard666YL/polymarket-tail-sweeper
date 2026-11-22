@@ -154,6 +154,17 @@ class WalkForwardBenchmark:
 
 
 @dataclass(frozen=True)
+class WalkForwardSelectionStability:
+    source_kind: str
+    folds: int
+    unique_cutoffs: int
+    switches: int
+    switch_opportunities: int
+    switch_rate: float | None
+    longest_run: int
+
+
+@dataclass(frozen=True)
 class WalkForwardRun:
     candidate_cutoffs: tuple[int, ...]
     train_size: int
@@ -161,6 +172,7 @@ class WalkForwardRun:
     coverage: list[WalkForwardCoverage]
     folds: list[WalkForwardFold]
     summaries: list[WalkForwardSummary]
+    selection_stability: list[WalkForwardSelectionStability]
     robustness: list[WalkForwardRobustness]
     benchmarks: list[WalkForwardBenchmark]
 
@@ -497,6 +509,40 @@ def run_walk_forward(
             cursor += test_size
             fold_number += 1
 
+    selection_stability: list[WalkForwardSelectionStability] = []
+    for source in ("official", "proxy"):
+        selections = [
+            row.selected_cutoff
+            for row in sorted(folds, key=lambda row: row.fold)
+            if row.source_kind == source
+        ]
+        if not selections:
+            continue
+        switches = sum(
+            current != previous
+            for previous, current in zip(selections, selections[1:])
+        )
+        opportunities = len(selections) - 1
+        longest_run = 1
+        current_run = 1
+        for previous, current in zip(selections, selections[1:]):
+            if current == previous:
+                current_run += 1
+                longest_run = max(longest_run, current_run)
+            else:
+                current_run = 1
+        selection_stability.append(
+            WalkForwardSelectionStability(
+                source_kind=source,
+                folds=len(selections),
+                unique_cutoffs=len(set(selections)),
+                switches=switches,
+                switch_opportunities=opportunities,
+                switch_rate=(switches / opportunities if opportunities else None),
+                longest_run=longest_run,
+            )
+        )
+
     summaries: list[WalkForwardSummary] = []
     robustness: list[WalkForwardRobustness] = []
     for source, rows in oos_results.items():
@@ -611,6 +657,7 @@ def run_walk_forward(
         coverage=coverage,
         folds=folds,
         summaries=summaries,
+        selection_stability=selection_stability,
         robustness=robustness,
         benchmarks=benchmarks,
     )
@@ -867,6 +914,18 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             f"roi={summary.roi:.1%}, roi_95%_ci="
             f"[{summary.roi_ci_low:.1%}, {summary.roi_ci_high:.1%}], "
             f"selected_cutoffs={{{selection_text}}}."
+        )
+    for stability in run.selection_stability:
+        switch_rate = (
+            "n/a"
+            if stability.switch_rate is None
+            else f"{stability.switch_rate:.1%}"
+        )
+        lines.append(
+            f"Selection stability {stability.source_kind}: "
+            f"unique_cutoffs={stability.unique_cutoffs}, "
+            f"switches={stability.switches}/{stability.switch_opportunities}, "
+            f"switch_rate={switch_rate}, longest_run={stability.longest_run} fold(s)."
         )
     if any(summary.test_markets < 20 for summary in run.summaries):
         lines.append(
