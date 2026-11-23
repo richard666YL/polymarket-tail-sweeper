@@ -131,6 +131,9 @@ class WalkForwardSummary:
     roi: float
     roi_ci_low: float
     roi_ci_high: float
+    max_drawdown: float
+    drawdown_peak_fold: int | None
+    drawdown_trough_fold: int | None
     bootstrap_samples: int
     bootstrap_block_size: int
     seed: int
@@ -648,6 +651,26 @@ def run_walk_forward(
     for source, rows in oos_results.items():
         if not rows:
             continue
+        source_folds = sorted(
+            (row for row in folds if row.source_kind == source),
+            key=lambda row: row.fold,
+        )
+        cumulative_pnl = 0.0
+        peak_pnl = 0.0
+        peak_fold = 0
+        max_drawdown = 0.0
+        drawdown_peak_fold: int | None = None
+        drawdown_trough_fold: int | None = None
+        for fold in source_folds:
+            cumulative_pnl += fold.test_pnl
+            if cumulative_pnl > peak_pnl:
+                peak_pnl = cumulative_pnl
+                peak_fold = fold.fold
+            drawdown = peak_pnl - cumulative_pnl
+            if drawdown > max_drawdown:
+                max_drawdown = drawdown
+                drawdown_peak_fold = peak_fold
+                drawdown_trough_fold = fold.fold
         ordered_rows = sorted(rows, key=lambda row: row.market_start_ts)
         spent = sum(row.spent for row in ordered_rows)
         pnl = sum(row.pnl for row in ordered_rows)
@@ -688,6 +711,9 @@ def run_walk_forward(
                 roi=pnl / spent,
                 roi_ci_low=primary.roi_ci_low,
                 roi_ci_high=primary.roi_ci_high,
+                max_drawdown=max_drawdown,
+                drawdown_peak_fold=drawdown_peak_fold,
+                drawdown_trough_fold=drawdown_trough_fold,
                 bootstrap_samples=bootstrap_samples,
                 bootstrap_block_size=bootstrap_block_size,
                 seed=seed,
@@ -1118,11 +1144,18 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         selection_text = ", ".join(
             f"{cutoff}s:{count}" for cutoff, count in selections.items()
         )
+        drawdown_path = (
+            "n/a"
+            if summary.drawdown_peak_fold is None
+            else f"{summary.drawdown_peak_fold}->{summary.drawdown_trough_fold}"
+        )
         lines.append(
             f"OOS summary {summary.source_kind}: folds={summary.folds}, "
             f"markets={summary.test_markets}, pnl={summary.pnl:.2f}, "
             f"roi={summary.roi:.1%}, roi_95%_ci="
             f"[{summary.roi_ci_low:.1%}, {summary.roi_ci_high:.1%}], "
+            f"max_drawdown={summary.max_drawdown:.2f} "
+            f"(peak->trough={drawdown_path}), "
             f"selected_cutoffs={{{selection_text}}}."
         )
     for stability in run.selection_stability:
