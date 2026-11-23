@@ -4,7 +4,7 @@ import json
 import math
 import random
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .orderbook import simulate_buy
@@ -180,16 +180,33 @@ class WalkForwardSelectionStability:
 
 
 @dataclass(frozen=True)
+class WalkForwardTrainSizeSensitivity:
+    source_kind: str
+    train_size: int
+    evaluation_start: int
+    common_markets: int
+    folds: int
+    test_markets: int
+    test_start_ts: int | None
+    test_end_ts: int | None
+    roi: float | None
+    switch_rate: float | None
+    mean_selection_margin: float | None
+
+
+@dataclass(frozen=True)
 class WalkForwardRun:
     candidate_cutoffs: tuple[int, ...]
     train_size: int
     test_size: int
+    evaluation_start: int
     coverage: list[WalkForwardCoverage]
     folds: list[WalkForwardFold]
     summaries: list[WalkForwardSummary]
     selection_stability: list[WalkForwardSelectionStability]
     robustness: list[WalkForwardRobustness]
     benchmarks: list[WalkForwardBenchmark]
+    train_size_sensitivity: list[WalkForwardTrainSizeSensitivity]
 
 
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
@@ -424,6 +441,8 @@ def run_walk_forward(
     bootstrap_block_sizes: list[int] | None = None,
     benchmark_cutoff: int | None = None,
     minimum_roi_improvement: float = 0.0,
+    train_size_sensitivity: list[int] | None = None,
+    evaluation_start: int | None = None,
     seed: int = 1729,
 ) -> WalkForwardRun:
     """Select the best cutoff on rolling history and evaluate non-overlapping future folds."""
@@ -432,6 +451,9 @@ def run_walk_forward(
         raise ValueError("candidate_cutoffs must not be empty")
     if train_size <= 0 or test_size <= 0:
         raise ValueError("train_size and test_size must be positive")
+    evaluation_start = train_size if evaluation_start is None else evaluation_start
+    if evaluation_start < train_size:
+        raise ValueError("evaluation_start must be at least train_size")
     if bootstrap_samples <= 0:
         raise ValueError("bootstrap_samples must be positive")
     if bootstrap_block_size <= 0:
@@ -442,6 +464,10 @@ def run_walk_forward(
         raise ValueError("minimum_roi_improvement must be finite and non-negative")
     if minimum_roi_improvement > 0 and benchmark_cutoff is None:
         raise ValueError("minimum_roi_improvement requires benchmark_cutoff")
+    if train_size_sensitivity is not None and (
+        not train_size_sensitivity or any(size <= 0 for size in train_size_sensitivity)
+    ):
+        raise ValueError("train_size_sensitivity must contain positive integers")
     requested_block_sizes = (
         [bootstrap_block_size]
         if bootstrap_block_sizes is None
@@ -521,7 +547,7 @@ def run_walk_forward(
             )
         )
 
-        cursor = train_size
+        cursor = evaluation_start
         fold_number = 1
         while cursor + test_size <= len(ordered_slugs):
             train_slugs = ordered_slugs[cursor - train_size : cursor]
@@ -724,17 +750,97 @@ def run_walk_forward(
                     )
                 )
 
-    return WalkForwardRun(
+    run = WalkForwardRun(
         candidate_cutoffs=cutoffs,
         train_size=train_size,
         test_size=test_size,
+        evaluation_start=evaluation_start,
         coverage=coverage,
         folds=folds,
         summaries=summaries,
         selection_stability=selection_stability,
         robustness=robustness,
         benchmarks=benchmarks,
+        train_size_sensitivity=[],
     )
+    if train_size_sensitivity is None:
+        return run
+
+    sensitivity_sizes = tuple(sorted(set(train_size_sensitivity) | {train_size}))
+    common_evaluation_start = max(max(sensitivity_sizes), evaluation_start)
+    sensitivity_rows: list[WalkForwardTrainSizeSensitivity] = []
+    for sensitivity_train_size in sensitivity_sizes:
+        if (
+            sensitivity_train_size == train_size
+            and evaluation_start == common_evaluation_start
+        ):
+            evaluated = run
+        else:
+            evaluated = run_walk_forward(
+                results,
+                list(cutoffs),
+                train_size=sensitivity_train_size,
+                test_size=test_size,
+                bootstrap_samples=bootstrap_samples,
+                bootstrap_block_size=bootstrap_block_size,
+                bootstrap_block_sizes=list(robustness_block_sizes),
+                benchmark_cutoff=benchmark_cutoff,
+                minimum_roi_improvement=minimum_roi_improvement,
+                evaluation_start=common_evaluation_start,
+                seed=seed,
+            )
+        for coverage_row in evaluated.coverage:
+            summary = next(
+                (
+                    row
+                    for row in evaluated.summaries
+                    if row.source_kind == coverage_row.source_kind
+                ),
+                None,
+            )
+            stability = next(
+                (
+                    row
+                    for row in evaluated.selection_stability
+                    if row.source_kind == coverage_row.source_kind
+                ),
+                None,
+            )
+            margins = [
+                row.selection_margin
+                for row in evaluated.folds
+                if row.source_kind == coverage_row.source_kind
+                and row.selection_margin is not None
+            ]
+            source_folds = [
+                row
+                for row in evaluated.folds
+                if row.source_kind == coverage_row.source_kind
+            ]
+            sensitivity_rows.append(
+                WalkForwardTrainSizeSensitivity(
+                    source_kind=coverage_row.source_kind,
+                    train_size=sensitivity_train_size,
+                    evaluation_start=common_evaluation_start,
+                    common_markets=coverage_row.common_markets,
+                    folds=summary.folds if summary is not None else 0,
+                    test_markets=summary.test_markets if summary is not None else 0,
+                    test_start_ts=(
+                        source_folds[0].test_start_ts if source_folds else None
+                    ),
+                    test_end_ts=(
+                        source_folds[-1].test_end_ts if source_folds else None
+                    ),
+                    roi=summary.roi if summary is not None else None,
+                    switch_rate=(
+                        stability.switch_rate if stability is not None else None
+                    ),
+                    mean_selection_margin=(
+                        sum(margins) / len(margins) if margins else None
+                    ),
+                )
+            )
+    return replace(run, train_size_sensitivity=sensitivity_rows)
 
 
 def _percentile(values: list[float], probability: float) -> float:
@@ -975,7 +1081,7 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         return (
             "No eligible walk-forward folds. "
             f"common-support markets: {coverage}; need at least "
-            f"train+test={run.train_size + run.test_size}."
+            f"evaluation_start+test={run.evaluation_start + run.test_size}."
         )
 
     lines = [
@@ -1072,6 +1178,37 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             "the same OOS markets and paired moving-block resamples at every predeclared "
             "block size. Hurdle status compares the paired 95% interval with a predeclared "
             "minimum ROI improvement, not an estimated trading cost."
+        )
+    if run.train_size_sensitivity:
+        lines.append(
+            "Training-window sensitivity source  train_n  eval_start  folds  test_n  "
+            "test_start  test_end  oos_roi  switch_rate  mean_margin"
+        )
+        for row in run.train_size_sensitivity:
+            roi = "n/a" if row.roi is None else f"{row.roi:.1%}"
+            switch_rate = (
+                "n/a" if row.switch_rate is None else f"{row.switch_rate:.1%}"
+            )
+            mean_margin = (
+                "n/a"
+                if row.mean_selection_margin is None
+                else f"{row.mean_selection_margin:.1%}"
+            )
+            test_start = "n/a" if row.test_start_ts is None else str(row.test_start_ts)
+            test_end = "n/a" if row.test_end_ts is None else str(row.test_end_ts)
+            lines.append(
+                f"Train-size {row.source_kind:<8} {row.train_size:>7}  "
+                f"{row.evaluation_start:>10}  {row.folds:>5}  "
+                f"{row.test_markets:>6}  {test_start:>10}  "
+                f"{test_end:>8}  {roi:>7}  {switch_rate:>11}  "
+                f"{mean_margin:>11}"
+            )
+        lines.append(
+            "Training-window note: every predeclared size starts OOS evaluation after "
+            "the same maximum training history, so test folds align. This restricted "
+            "comparison can differ from the primary summary above, which retains its "
+            "earliest eligible folds; all results remain exploratory and conditional on "
+            "the observed paper-trading sample."
         )
     lines.append(
         "Method: fixed rolling training window, non-overlapping test folds, cutoff selected "

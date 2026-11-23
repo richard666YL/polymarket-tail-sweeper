@@ -59,6 +59,10 @@ def _parser() -> argparse.ArgumentParser:
     walk_forward.add_argument("--stake", type=float, default=25.0)
     walk_forward.add_argument("--latency-ms", type=int, default=0)
     walk_forward.add_argument("--train-markets", type=int, default=120)
+    walk_forward.add_argument(
+        "--train-market-sizes",
+        help="comma-separated predeclared training-window sizes for OOS sensitivity",
+    )
     walk_forward.add_argument("--test-markets", type=int, default=24)
     walk_forward.add_argument("--bootstrap-samples", type=int, default=5_000)
     walk_forward.add_argument("--bootstrap-block-size", type=int, default=1)
@@ -202,6 +206,19 @@ def main() -> None:
                 raise SystemExit(
                     "--bootstrap-block-sizes must contain positive integers"
                 )
+        sensitivity_train_sizes = None
+        if args.train_market_sizes is not None:
+            sensitivity_train_sizes = [
+                int(value.strip())
+                for value in args.train_market_sizes.split(",")
+                if value.strip()
+            ]
+            if not sensitivity_train_sizes or any(
+                size <= 0 for size in sensitivity_train_sizes
+            ):
+                raise SystemExit(
+                    "--train-market-sizes must contain positive integers"
+                )
         results = run_backtest_detailed(
             settings.db_path,
             cutoffs,
@@ -218,6 +235,7 @@ def main() -> None:
             bootstrap_block_sizes=robustness_block_sizes,
             benchmark_cutoff=args.benchmark_cutoff,
             minimum_roi_improvement=args.min_roi_improvement_bps / 10_000,
+            train_size_sensitivity=sensitivity_train_sizes,
             seed=args.seed,
         )
         print(format_walk_forward(run))
@@ -232,6 +250,11 @@ def main() -> None:
                     "stake": args.stake,
                     "latency_ms": args.latency_ms,
                     "train_markets": args.train_markets,
+                    "train_market_sizes": (
+                        sorted(set(sensitivity_train_sizes) | {args.train_markets})
+                        if sensitivity_train_sizes is not None
+                        else None
+                    ),
                     "test_markets": args.test_markets,
                     "bootstrap_samples": args.bootstrap_samples,
                     "bootstrap_block_size": args.bootstrap_block_size,

@@ -117,6 +117,20 @@ tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
 
 选择边际只使用该折之前的训练市场，不读取测试结果，因此不会引入未来信息；但它仍是样本内描述，不是显著性检验，也不能证明选中 cutoff 会在样本外胜出。项目不设置事后“足够大”的边际阈值，研究者应结合折数、选择切换率和样本外结果披露参数选择的不确定性。逐折字段会写入 CSV，支持独立复核。
 
+### 训练窗口长度敏感性
+
+训练窗口长度决定参数选择更重视近期市场还是更长历史，应在查看结果前预先声明。`--train-market-sizes` 会并列评估多个窗口，并自动包含主参数 `--train-markets`：
+
+```bash
+tailsweep walk-forward --cutoffs 60,30,10 \
+  --train-markets 120 --train-market-sizes 60,120,240 \
+  --test-markets 24 --bootstrap-samples 10000 --seed 1729
+```
+
+所有窗口都等到最大训练长度具备历史后才开始评估，并使用相同的 non-overlapping 测试折；因此窗口间的 ROI、cutoff 切换率和平均选择边际不会混入不同测试时期。敏感性表是单独的对齐比较；主 `--train-markets` 汇总仍保留其最早可用的 OOS 折，所以它可能与表中同一窗口的受限结果不同。报告和 manifest 同时保存共同的 evaluation start、首末测试时间、折数与测试市场数，便于核对 OOS 路径确实对齐。多个窗口会分别执行完整 bootstrap，运行时间近似随窗口数量增加。
+
+该表是预声明的敏感性分析，不用于事后挑选表现最好的窗口；ROI 仍是 paper-trading 样本外结果，且各窗口共享同一批有限市场，不能视为相互独立的重复实验。窗口结论仍可能受制度变化、缺失数据和候选 cutoff 集合影响，没有足够真实市场时只能标记为探索性。
+
 ### 区块长度稳健性
 
 区块长度是对连续市场相关持续时间的研究假设。除主报告使用的 `--bootstrap-block-size` 外，可预先指定多个长度并列计算同一条样本外路径的置信区间：
@@ -158,7 +172,7 @@ tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
   --export-dir reports/walk-forward-v1
 ```
 
-- `walk_forward_manifest.json` 记录软件版本、全部方法参数、输入数据库 SHA-256、complete-case 与内部时间轴覆盖、cutoff 选择稳定性及样本外汇总；
+- `walk_forward_manifest.json` 记录软件版本、全部方法参数、输入数据库 SHA-256、complete-case 与内部时间轴覆盖、cutoff 选择稳定性、训练窗口敏感性及样本外汇总；
 - `walk_forward_folds.csv` 记录每折的训练/测试边界、冻结的 cutoff、训练期第二名与选择边际、样本外结果及可选固定基准结果；
 - `walk_forward_oos.svg` 画出各参考源的累计样本外 PnL 路径，点的颜色表示每折仅由过去训练窗选出的 cutoff；SVG 不依赖额外绘图库，可直接用于研究附录；
 - 不写入原始盘口、参考价格、密钥、数据库路径或墙上时钟时间。相同数据库、代码与参数会生成字节一致的文件；

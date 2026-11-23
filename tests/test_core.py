@@ -315,6 +315,8 @@ class WalkForwardTests(unittest.TestCase):
             seed=42,
         )
         self.assertEqual(run, repeated)
+        self.assertEqual(run.evaluation_start, 4)
+        self.assertEqual(run.train_size_sensitivity, [])
 
         self.assertEqual(len(run.folds), 1)
         fold = run.folds[0]
@@ -525,6 +527,38 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(fold.runner_up_train_roi, fold.train_roi)
         self.assertEqual(fold.selection_margin, 0.0)
 
+    def test_train_size_sensitivity_aligns_out_of_sample_folds(self) -> None:
+        results: list[Result] = []
+        for index in range(10):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, 2 if index % 2 == 0 else -1))
+            results.append(self._result(start_ts, 60, 0))
+
+        run = run_walk_forward(
+            results,
+            [10, 60],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=100,
+            train_size_sensitivity=[2, 4],
+            seed=42,
+        )
+
+        official_rows = [
+            row
+            for row in run.train_size_sensitivity
+            if row.source_kind == "official"
+        ]
+        self.assertEqual([row.train_size for row in official_rows], [2, 4])
+        self.assertTrue(all(row.evaluation_start == 4 for row in official_rows))
+        self.assertTrue(all(row.folds == 3 for row in official_rows))
+        self.assertTrue(all(row.test_markets == 6 for row in official_rows))
+        self.assertTrue(all(row.test_start_ts == 2_200 for row in official_rows))
+        self.assertTrue(all(row.test_end_ts == 3_700 for row in official_rows))
+        report = format_walk_forward(run)
+        self.assertIn("Training-window sensitivity", report)
+        self.assertIn("same maximum training history", report)
+
     def test_benchmark_requires_economic_hurdle_with_statistical_support(self) -> None:
         results: list[Result] = []
         for index in range(6):
@@ -635,7 +669,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.19.0",
+                software_version="0.20.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -661,6 +695,7 @@ class WalkForwardTests(unittest.TestCase):
             bootstrap_block_sizes=[1, 2],
             benchmark_cutoff=60,
             minimum_roi_improvement=0.01,
+            train_size_sensitivity=[2, 4],
             seed=42,
         )
         parameters = {
@@ -668,6 +703,7 @@ class WalkForwardTests(unittest.TestCase):
             "stake": 25.0,
             "latency_ms": 250,
             "train_markets": 4,
+            "train_market_sizes": [2, 4],
             "test_markets": 2,
             "bootstrap_samples": 100,
             "bootstrap_block_size": 2,
@@ -685,14 +721,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.19.0",
+                software_version="0.20.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.19.0",
+                software_version="0.20.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -701,8 +737,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 10)
-            self.assertEqual(manifest["software_version"], "0.19.0")
+            self.assertEqual(manifest["schema_version"], 11)
+            self.assertEqual(manifest["software_version"], "0.20.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -738,6 +774,23 @@ class WalkForwardTests(unittest.TestCase):
                         "unique_cutoffs": 1,
                     }
                 ],
+            )
+            official_sensitivity = [
+                row
+                for row in manifest["train_size_sensitivity"]
+                if row["source_kind"] == "official"
+            ]
+            self.assertEqual(
+                [row["train_size"] for row in official_sensitivity], [2, 4]
+            )
+            self.assertTrue(
+                all(row["evaluation_start"] == 4 for row in official_sensitivity)
+            )
+            self.assertEqual(
+                {row["test_start_ts"] for row in official_sensitivity}, {2_200}
+            )
+            self.assertEqual(
+                {row["test_end_ts"] for row in official_sensitivity}, {2_500}
             )
             self.assertEqual(
                 [row["block_size"] for row in manifest["block_size_robustness"]],
@@ -821,6 +874,22 @@ class WalkForwardTests(unittest.TestCase):
                 train_size=1,
                 test_size=1,
                 minimum_roi_improvement=0.01,
+            )
+        with self.assertRaises(ValueError):
+            run_walk_forward(
+                [],
+                [60],
+                train_size=2,
+                test_size=1,
+                evaluation_start=1,
+            )
+        with self.assertRaises(ValueError):
+            run_walk_forward(
+                [],
+                [60],
+                train_size=1,
+                test_size=1,
+                train_size_sensitivity=[1, 0],
             )
 
 
