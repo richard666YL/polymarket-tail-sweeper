@@ -134,6 +134,8 @@ class WalkForwardSummary:
     max_drawdown: float
     drawdown_peak_fold: int | None
     drawdown_trough_fold: int | None
+    drawdown_duration_folds: int
+    drawdown_recovery_fold: int | None
     bootstrap_samples: int
     bootstrap_block_size: int
     seed: int
@@ -661,8 +663,11 @@ def run_walk_forward(
         max_drawdown = 0.0
         drawdown_peak_fold: int | None = None
         drawdown_trough_fold: int | None = None
+        drawdown_peak_pnl: float | None = None
+        cumulative_path: list[tuple[int, float]] = []
         for fold in source_folds:
             cumulative_pnl += fold.test_pnl
+            cumulative_path.append((fold.fold, cumulative_pnl))
             if cumulative_pnl > peak_pnl:
                 peak_pnl = cumulative_pnl
                 peak_fold = fold.fold
@@ -671,6 +676,29 @@ def run_walk_forward(
                 max_drawdown = drawdown
                 drawdown_peak_fold = peak_fold
                 drawdown_trough_fold = fold.fold
+                drawdown_peak_pnl = peak_pnl
+        drawdown_recovery_fold: int | None = None
+        drawdown_duration_folds = 0
+        if (
+            drawdown_peak_fold is not None
+            and drawdown_trough_fold is not None
+            and drawdown_peak_pnl is not None
+        ):
+            drawdown_recovery_fold = next(
+                (
+                    fold_number
+                    for fold_number, path_pnl in cumulative_path
+                    if fold_number > drawdown_trough_fold
+                    and path_pnl >= drawdown_peak_pnl
+                ),
+                None,
+            )
+            duration_end = (
+                drawdown_recovery_fold
+                if drawdown_recovery_fold is not None
+                else source_folds[-1].fold
+            )
+            drawdown_duration_folds = duration_end - drawdown_peak_fold
         ordered_rows = sorted(rows, key=lambda row: row.market_start_ts)
         spent = sum(row.spent for row in ordered_rows)
         pnl = sum(row.pnl for row in ordered_rows)
@@ -714,6 +742,8 @@ def run_walk_forward(
                 max_drawdown=max_drawdown,
                 drawdown_peak_fold=drawdown_peak_fold,
                 drawdown_trough_fold=drawdown_trough_fold,
+                drawdown_duration_folds=drawdown_duration_folds,
+                drawdown_recovery_fold=drawdown_recovery_fold,
                 bootstrap_samples=bootstrap_samples,
                 bootstrap_block_size=bootstrap_block_size,
                 seed=seed,
@@ -1149,13 +1179,24 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             if summary.drawdown_peak_fold is None
             else f"{summary.drawdown_peak_fold}->{summary.drawdown_trough_fold}"
         )
+        drawdown_recovery = (
+            "n/a"
+            if summary.drawdown_peak_fold is None
+            else (
+                str(summary.drawdown_recovery_fold)
+                if summary.drawdown_recovery_fold is not None
+                else "unrecovered"
+            )
+        )
         lines.append(
             f"OOS summary {summary.source_kind}: folds={summary.folds}, "
             f"markets={summary.test_markets}, pnl={summary.pnl:.2f}, "
             f"roi={summary.roi:.1%}, roi_95%_ci="
             f"[{summary.roi_ci_low:.1%}, {summary.roi_ci_high:.1%}], "
             f"max_drawdown={summary.max_drawdown:.2f} "
-            f"(peak->trough={drawdown_path}), "
+            f"(peak->trough={drawdown_path}, "
+            f"duration={summary.drawdown_duration_folds} folds, "
+            f"recovery={drawdown_recovery}), "
             f"selected_cutoffs={{{selection_text}}}."
         )
     for stability in run.selection_stability:
