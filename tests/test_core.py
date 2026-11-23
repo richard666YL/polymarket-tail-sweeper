@@ -320,6 +320,9 @@ class WalkForwardTests(unittest.TestCase):
         fold = run.folds[0]
         self.assertEqual(fold.selected_cutoff, 10)
         self.assertAlmostEqual(fold.train_roi, 0.20)
+        self.assertEqual(fold.runner_up_cutoff, 60)
+        self.assertAlmostEqual(fold.runner_up_train_roi, 0.04)
+        self.assertAlmostEqual(fold.selection_margin, 0.16)
         self.assertAlmostEqual(fold.test_roi, -0.20)
         self.assertLess(fold.train_end_ts, fold.test_start_ts)
         self.assertEqual(run.coverage[0].common_markets, 6)
@@ -386,6 +389,8 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIn("not an estimated trading cost", report)
         self.assertIn("Selection stability official", report)
         self.assertIn("switch_rate=n/a", report)
+        self.assertIn("Selection margin note", report)
+        self.assertIn("16.0%", report)
 
     def test_reports_insufficient_history_without_fabricating_folds(self) -> None:
         results = [self._result(1_000 + index * 300, 60, 1) for index in range(6)]
@@ -494,6 +499,31 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(run.coverage[0].common_markets, 6)
         self.assertEqual(run.benchmarks[0].benchmark_cutoff, 60)
         self.assertAlmostEqual(run.benchmarks[0].roi_delta, -0.24)
+        self.assertIsNone(run.folds[0].runner_up_cutoff)
+        self.assertIsNone(run.folds[0].runner_up_train_roi)
+        self.assertIsNone(run.folds[0].selection_margin)
+
+    def test_selection_margin_records_deterministic_training_tie(self) -> None:
+        results: list[Result] = []
+        for index in range(4):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, 1))
+            results.append(self._result(start_ts, 60, 1))
+
+        run = run_walk_forward(
+            results,
+            [60, 10],
+            train_size=2,
+            test_size=1,
+            bootstrap_samples=100,
+            seed=42,
+        )
+
+        fold = run.folds[0]
+        self.assertEqual(fold.selected_cutoff, 10)
+        self.assertEqual(fold.runner_up_cutoff, 60)
+        self.assertAlmostEqual(fold.runner_up_train_roi, fold.train_roi)
+        self.assertEqual(fold.selection_margin, 0.0)
 
     def test_benchmark_requires_economic_hurdle_with_statistical_support(self) -> None:
         results: list[Result] = []
@@ -605,7 +635,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.18.0",
+                software_version="0.19.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -655,14 +685,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.18.0",
+                software_version="0.19.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.18.0",
+                software_version="0.19.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -671,8 +701,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 9)
-            self.assertEqual(manifest["software_version"], "0.18.0")
+            self.assertEqual(manifest["schema_version"], 10)
+            self.assertEqual(manifest["software_version"], "0.19.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -738,7 +768,12 @@ class WalkForwardTests(unittest.TestCase):
             self.assertNotIn("generated_at", manifest)
             folds_text = first_folds.read_text(encoding="utf-8")
             self.assertTrue(folds_text.startswith("source_kind,fold,selected_cutoff,"))
+            self.assertIn(
+                "train_roi,runner_up_cutoff,runner_up_train_roi,selection_margin,",
+                folds_text,
+            )
             self.assertIn("official,1,10,", folds_text)
+            self.assertIn(",0.2,60,0.04,0.16,", folds_text)
             self.assertIn(",60,50,2,0.04", folds_text)
             chart_text = first_chart.read_text(encoding="utf-8")
             ET.fromstring(chart_text)

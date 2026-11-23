@@ -109,6 +109,9 @@ class WalkForwardFold:
     test_start_ts: int
     test_end_ts: int
     train_roi: float
+    runner_up_cutoff: int | None
+    runner_up_train_roi: float | None
+    selection_margin: float | None
     test_spent: float
     test_pnl: float
     test_roi: float
@@ -528,7 +531,13 @@ def run_walk_forward(
                 train_rows = [by_cutoff[cutoff][slug] for slug in train_slugs]
                 train_spent = sum(row.spent for row in train_rows)
                 train_rois[cutoff] = sum(row.pnl for row in train_rows) / train_spent
-            selected = max(cutoffs, key=lambda cutoff: (train_rois[cutoff], -cutoff))
+            ranked_cutoffs = sorted(
+                cutoffs,
+                key=lambda cutoff: (train_rois[cutoff], -cutoff),
+                reverse=True,
+            )
+            selected = ranked_cutoffs[0]
+            runner_up = ranked_cutoffs[1] if len(ranked_cutoffs) > 1 else None
             test_rows = [by_cutoff[selected][slug] for slug in test_slugs]
             oos_results[source].extend(test_rows)
             test_spent = sum(row.spent for row in test_rows)
@@ -553,6 +562,15 @@ def run_walk_forward(
                     test_start_ts=by_cutoff[selected][test_slugs[0]].market_start_ts,
                     test_end_ts=by_cutoff[selected][test_slugs[-1]].market_start_ts,
                     train_roi=train_rois[selected],
+                    runner_up_cutoff=runner_up,
+                    runner_up_train_roi=(
+                        train_rois[runner_up] if runner_up is not None else None
+                    ),
+                    selection_margin=(
+                        train_rois[selected] - train_rois[runner_up]
+                        if runner_up is not None
+                        else None
+                    ),
                     test_spent=test_spent,
                     test_pnl=test_pnl,
                     test_roi=test_pnl / test_spent,
@@ -961,17 +979,28 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         )
 
     lines = [
-        "source  fold  cutoff  train_n  train_roi  test_n  test_pnl  test_roi  "
-        "train_start  train_end  test_start  test_end"
+        "source  fold  cutoff  train_n  train_roi  runner_up  margin  test_n  "
+        "test_pnl  test_roi  train_start  train_end  test_start  test_end"
     ]
     for row in run.folds:
+        runner_up = (
+            "n/a" if row.runner_up_cutoff is None else f"{row.runner_up_cutoff}s"
+        )
+        selection_margin = (
+            "n/a" if row.selection_margin is None else f"{row.selection_margin:.1%}"
+        )
         lines.append(
             f"{row.source_kind:<8} {row.fold:>4}  {row.selected_cutoff:>4}s  "
-            f"{row.train_markets:>7}  {row.train_roi:>9.1%}  {row.test_markets:>6}  "
+            f"{row.train_markets:>7}  {row.train_roi:>9.1%}  {runner_up:>9}  "
+            f"{selection_margin:>6}  {row.test_markets:>6}  "
             f"{row.test_pnl:>8.2f}  {row.test_roi:>8.1%}  "
             f"{row.train_start_ts:>11}  {row.train_end_ts:>9}  "
             f"{row.test_start_ts:>10}  {row.test_end_ts:>8}"
         )
+    lines.append(
+        "Selection margin note: selected minus runner-up training ROI; small or zero "
+        "margins indicate a fragile in-sample choice, not OOS significance."
+    )
     for summary in run.summaries:
         source_folds = [
             row for row in run.folds if row.source_kind == summary.source_kind

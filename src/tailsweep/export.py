@@ -21,6 +21,9 @@ FOLD_FIELDS = [
     "test_start_ts",
     "test_end_ts",
     "train_roi",
+    "runner_up_cutoff",
+    "runner_up_train_roi",
+    "selection_margin",
     "test_spent",
     "test_pnl",
     "test_roi",
@@ -246,7 +249,7 @@ def write_walk_forward_export(
     write_walk_forward_chart(run, chart_path)
 
     manifest = {
-        "schema_version": 9,
+        "schema_version": 10,
         "software_version": software_version,
         "database_sha256": database_digest,
         "parameters": parameters,
