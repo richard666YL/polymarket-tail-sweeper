@@ -596,6 +596,20 @@ class WalkForwardTests(unittest.TestCase):
             "max_drawdown=15.00 (peak->trough=1->3, duration=3 folds, recovery=4)",
             format_walk_forward(run),
         )
+        with TemporaryDirectory() as directory:
+            _, _, chart = write_walk_forward_export(
+                run,
+                Path(directory),
+                software_version="0.23.0",
+                database_digest="0" * 64,
+                parameters={"cutoffs": [60]},
+            )
+            chart_text = chart.read_text(encoding="utf-8")
+            ET.fromstring(chart_text)
+            self.assertIn('data-drawdown="peak"', chart_text)
+            self.assertIn('data-drawdown="trough"', chart_text)
+            self.assertIn('data-drawdown="recovery"', chart_text)
+            self.assertIn("maximum drawdown recovery: fold 4", chart_text)
 
     def test_benchmark_requires_economic_hurdle_with_statistical_support(self) -> None:
         results: list[Result] = []
@@ -712,7 +726,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.22.0",
+                software_version="0.23.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -721,6 +735,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertIn("No eligible walk-forward folds", chart_text)
             self.assertNotIn("<polyline", chart_text)
             self.assertNotIn("<circle", chart_text)
+            self.assertNotIn("data-drawdown", chart_text)
 
     def test_export_is_deterministic_and_records_provenance(self) -> None:
         results: list[Result] = []
@@ -764,14 +779,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.22.0",
+                software_version="0.23.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.22.0",
+                software_version="0.23.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -780,8 +795,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 13)
-            self.assertEqual(manifest["software_version"], "0.22.0")
+            self.assertEqual(manifest["schema_version"], 14)
+            self.assertEqual(manifest["software_version"], "0.23.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -881,6 +896,9 @@ class WalkForwardTests(unittest.TestCase):
             self.assertIn("cumulative OOS PnL", chart_text)
             self.assertIn("cutoff 10s", chart_text)
             self.assertIn("official fold 1", chart_text)
+            self.assertIn('data-drawdown="peak"', chart_text)
+            self.assertIn('data-drawdown="trough"', chart_text)
+            self.assertNotIn('data-drawdown="recovery"', chart_text)
 
     def test_rejects_invalid_walk_forward_windows(self) -> None:
         with self.assertRaises(ValueError):

@@ -37,6 +37,11 @@ CHART_WIDTH = 960
 CHART_HEIGHT = 560
 SOURCE_COLORS = ["#176B87", "#9A4D00", "#5B4B8A", "#2E7D32"]
 CUTOFF_COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00"]
+DRAWDOWN_MARKERS = {
+    "peak": ("P", "#1B5E20"),
+    "trough": ("T", "#B71C1C"),
+    "recovery": ("R", "#6A1B9A"),
+}
 
 
 def database_sha256(path: Path) -> str:
@@ -58,7 +63,8 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
     title = "Paper-trading walk-forward: cumulative OOS PnL"
     description = (
         "Aggregate non-overlapping test-fold PnL. Marker color shows the cutoff "
-        "selected using the preceding training window."
+        "selected using the preceding training window. Ring labels mark the maximum "
+        "drawdown peak, trough, and recovery when observed."
     )
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -168,6 +174,8 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         cutoff: CUTOFF_COLORS[index % len(CUTOFF_COLORS)]
         for index, cutoff in enumerate(run.candidate_cutoffs)
     }
+    summaries = {row.source_kind: row for row in run.summaries}
+    has_drawdown_markers = False
     for source in sorted(series):
         points = series[source]
         coordinates = [(left, y_position(0.0))] + [
@@ -191,6 +199,40 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" '
                 f'fill="{cutoff_colors[cutoff]}" stroke="{source_colors[source]}" '
                 f'stroke-width="2"><title>{escape(tooltip)}</title></circle>'
+            )
+        summary = summaries.get(source)
+        if summary is None or summary.max_drawdown <= 0:
+            continue
+        cumulative_by_fold = {0: 0.0} | {
+            fold_number: cumulative
+            for fold_number, cumulative, _, _ in points
+        }
+        marker_folds = [
+            ("peak", summary.drawdown_peak_fold),
+            ("trough", summary.drawdown_trough_fold),
+            ("recovery", summary.drawdown_recovery_fold),
+        ]
+        for role, fold_number in marker_folds:
+            if fold_number is None:
+                continue
+            has_drawdown_markers = True
+            label, color = DRAWDOWN_MARKERS[role]
+            cumulative = cumulative_by_fold[fold_number]
+            x = x_position(fold_number)
+            y = y_position(cumulative)
+            tooltip = (
+                f"{source} maximum drawdown {role}: fold {fold_number}, "
+                f"cumulative PnL {_format_number(cumulative)} USDC"
+            )
+            lines.append(
+                f'<circle cx="{x:.1f}" cy="{y:.1f}" r="9" fill="#FFFFFF" '
+                f'stroke="{color}" stroke-width="2.5" data-drawdown="{role}">'
+                f'<title>{escape(tooltip)}</title></circle>'
+            )
+            lines.append(
+                f'<text x="{x:.1f}" y="{y + 3.5:.1f}" text-anchor="middle" '
+                f'font-family="sans-serif" font-size="9" font-weight="700" '
+                f'fill="{color}" pointer-events="none">{label}</text>'
             )
 
     lines.extend(
@@ -223,8 +265,29 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             f'<text x="{x + 10}" y="509" font-family="sans-serif" font-size="11" '
             f'fill="#34495E">cutoff {cutoff}s</text>'
         )
+    if has_drawdown_markers:
+        marker_legend = [
+            ("peak", "P peak", 90),
+            ("trough", "T trough", 185),
+            ("recovery", "R recovery", 300),
+        ]
+        for role, text, x in marker_legend:
+            label, color = DRAWDOWN_MARKERS[role]
+            lines.append(
+                f'<circle cx="{x}" cy="529" r="8" fill="#FFFFFF" '
+                f'stroke="{color}" stroke-width="2"/>'
+            )
+            lines.append(
+                f'<text x="{x}" y="532" text-anchor="middle" '
+                f'font-family="sans-serif" font-size="8" font-weight="700" '
+                f'fill="{color}">{label}</text>'
+            )
+            lines.append(
+                f'<text x="{x + 12}" y="533" font-family="sans-serif" '
+                f'font-size="10" fill="#34495E">{text}</text>'
+            )
     lines.append(
-        '<text x="480" y="542" text-anchor="middle" font-family="sans-serif" '
+        '<text x="480" y="552" text-anchor="middle" font-family="sans-serif" '
         'font-size="11" fill="#7B7D7D">Aggregate fold results; no confidence band. '
         'Exploratory until validated on sufficient real markets.</text>'
     )
@@ -249,7 +312,7 @@ def write_walk_forward_export(
     write_walk_forward_chart(run, chart_path)
 
     manifest = {
-        "schema_version": 13,
+        "schema_version": 14,
         "software_version": software_version,
         "database_sha256": database_digest,
         "parameters": parameters,
