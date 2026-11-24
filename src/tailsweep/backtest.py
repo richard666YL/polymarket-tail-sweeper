@@ -168,6 +168,7 @@ class WalkForwardBenchmark:
     excess_over_hurdle: float
     excess_ci_low: float
     excess_ci_high: float
+    bootstrap_hurdle_exceedance_rate: float
     hurdle_status: str
     bootstrap_samples: int
     bootstrap_block_size: int
@@ -407,7 +408,7 @@ def run_latency_sweep(
                     roi_delta = ci_low = ci_high = None
                 else:
                     roi_delta = roi - baseline_roi
-                    ci_low, ci_high = _paired_bootstrap_roi_delta(
+                    ci_low, ci_high, _ = _paired_bootstrap_roi_delta(
                         common_results,
                         baseline_results,
                         samples=bootstrap_samples,
@@ -769,12 +770,18 @@ def run_walk_forward(
             adaptive_roi = sum(row.pnl for row in adaptive_rows) / adaptive_spent
             fixed_roi = sum(row.pnl for row in fixed_rows) / fixed_spent
             for block_size in robustness_block_sizes:
-                ci_low, ci_high = _paired_bootstrap_roi_delta(
-                    adaptive_rows,
-                    fixed_rows,
-                    samples=bootstrap_samples,
-                    block_size=block_size,
-                    seed=f"{seed}:{source}:walk-forward-benchmark:{benchmark_cutoff}",
+                ci_low, ci_high, hurdle_exceedance_rate = (
+                    _paired_bootstrap_roi_delta(
+                        adaptive_rows,
+                        fixed_rows,
+                        samples=bootstrap_samples,
+                        block_size=block_size,
+                        seed=(
+                            f"{seed}:{source}:walk-forward-benchmark:"
+                            f"{benchmark_cutoff}"
+                        ),
+                        threshold=minimum_roi_improvement,
+                    )
                 )
                 roi_delta = adaptive_roi - fixed_roi
                 excess = roi_delta - minimum_roi_improvement
@@ -800,6 +807,7 @@ def run_walk_forward(
                         excess_over_hurdle=excess,
                         excess_ci_low=excess_ci_low,
                         excess_ci_high=excess_ci_high,
+                        bootstrap_hurdle_exceedance_rate=hurdle_exceedance_rate,
                         hurdle_status=hurdle_status,
                         bootstrap_samples=bootstrap_samples,
                         bootstrap_block_size=block_size,
@@ -942,8 +950,9 @@ def _paired_bootstrap_roi_delta(
     samples: int,
     block_size: int,
     seed: str,
-) -> tuple[float, float]:
-    """Paired percentile interval for aggregate ROI difference on aligned markets."""
+    threshold: float = 0.0,
+) -> tuple[float, float, float]:
+    """Paired ROI interval and share of resamples strictly above a threshold."""
     if len(current) != len(baseline) or not current:
         raise ValueError("paired bootstrap requires equal non-empty samples")
     rng = random.Random(seed)
@@ -955,8 +964,13 @@ def _paired_bootstrap_roi_delta(
         current_roi = sum(current[index].pnl for index in indices) / current_spent
         baseline_roi = sum(baseline[index].pnl for index in indices) / baseline_spent
         deltas.append(current_roi - baseline_roi)
+    exceedance_rate = sum(delta > threshold for delta in deltas) / samples
     deltas.sort()
-    return _percentile(deltas, 0.025), _percentile(deltas, 0.975)
+    return (
+        _percentile(deltas, 0.025),
+        _percentile(deltas, 0.975),
+        exceedance_rate,
+    )
 
 
 def summarize_results(
@@ -1241,7 +1255,8 @@ def format_walk_forward(run: WalkForwardRun) -> str:
     if run.benchmarks:
         lines.append(
             "OOS paired benchmark source  fixed_cutoff  block_size  markets  "
-            "adaptive_roi  fixed_roi  delta  hurdle  excess      excess_95%_ci  status"
+            "adaptive_roi  fixed_roi  delta  hurdle  excess      excess_95%_ci  "
+            "bootstrap_support  status"
         )
         for row in run.benchmarks:
             lines.append(
@@ -1252,13 +1267,16 @@ def format_walk_forward(run: WalkForwardRun) -> str:
                 f"{row.minimum_roi_improvement:>7.1%}  "
                 f"{row.excess_over_hurdle:>7.1%}  "
                 f"[{row.excess_ci_low:>7.1%}, {row.excess_ci_high:>7.1%}]  "
+                f"{row.bootstrap_hurdle_exceedance_rate:>17.1%}  "
                 f"{row.hurdle_status}"
             )
         lines.append(
             "Benchmark note: the fixed cutoff is never tuned; adaptive and fixed rules use "
             "the same OOS markets and paired moving-block resamples at every predeclared "
             "block size. Hurdle status compares the paired 95% interval with a predeclared "
-            "minimum ROI improvement, not an estimated trading cost."
+            "minimum ROI improvement. Bootstrap support is the share of those paired "
+            "resamples strictly above the hurdle; it is neither a p-value nor a posterior "
+            "probability, and the hurdle is not an estimated trading cost."
         )
     if run.train_size_sensitivity:
         lines.append(

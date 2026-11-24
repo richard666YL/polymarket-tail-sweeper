@@ -626,7 +626,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.24.0",
+                software_version="0.25.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -661,7 +661,10 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(benchmark.excess_over_hurdle, 0.02)
         self.assertAlmostEqual(benchmark.excess_ci_low, 0.02)
         self.assertAlmostEqual(benchmark.excess_ci_high, 0.02)
+        self.assertEqual(benchmark.bootstrap_hurdle_exceedance_rate, 1.0)
         self.assertEqual(benchmark.hurdle_status, "above_hurdle")
+        self.assertIn("bootstrap_support", format_walk_forward(run))
+        self.assertIn("neither a p-value nor a posterior probability", format_walk_forward(run))
         self.assertEqual(run.summaries[0].max_drawdown, 0.0)
         self.assertIsNone(run.summaries[0].drawdown_peak_fold)
         self.assertIsNone(run.summaries[0].drawdown_trough_fold)
@@ -746,13 +749,50 @@ class WalkForwardTests(unittest.TestCase):
             (blocked.roi_delta_ci_low, blocked.roi_delta_ci_high),
         )
 
+    def test_benchmark_bootstrap_support_is_reproducible_and_non_binary(self) -> None:
+        results: list[Result] = []
+        adaptive_path = [1, 1, 1, 1, 1, -1]
+        for index, adaptive_pnl in enumerate(adaptive_path):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, adaptive_pnl))
+            results.append(self._result(start_ts, 60, 0))
+
+        first = run_walk_forward(
+            results,
+            [10],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=1_000,
+            benchmark_cutoff=60,
+            minimum_roi_improvement=0.01,
+            seed=42,
+        )
+        second = run_walk_forward(
+            results,
+            [10],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=1_000,
+            benchmark_cutoff=60,
+            minimum_roi_improvement=0.01,
+            seed=42,
+        )
+
+        support = first.benchmarks[0].bootstrap_hurdle_exceedance_rate
+        self.assertEqual(
+            support,
+            second.benchmarks[0].bootstrap_hurdle_exceedance_rate,
+        )
+        self.assertGreater(support, 0.20)
+        self.assertLess(support, 0.30)
+
     def test_export_chart_preserves_empty_result(self) -> None:
         run = run_walk_forward([], [60], train_size=5, test_size=2)
         with TemporaryDirectory() as directory:
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.24.0",
+                software_version="0.25.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -805,14 +845,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.24.0",
+                software_version="0.25.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.24.0",
+                software_version="0.25.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -821,8 +861,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 14)
-            self.assertEqual(manifest["software_version"], "0.24.0")
+            self.assertEqual(manifest["schema_version"], 15)
+            self.assertEqual(manifest["software_version"], "0.25.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -896,6 +936,7 @@ class WalkForwardTests(unittest.TestCase):
                 all(
                     row["minimum_roi_improvement"] == 0.01
                     and row["hurdle_status"] == "below_hurdle"
+                    and 0.0 <= row["bootstrap_hurdle_exceedance_rate"] <= 1.0
                     for row in manifest["benchmarks"]
                 )
             )
