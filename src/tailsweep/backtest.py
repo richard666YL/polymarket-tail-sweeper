@@ -5,6 +5,7 @@ import math
 import random
 import sqlite3
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 
 from .orderbook import simulate_buy
@@ -625,12 +626,12 @@ def run_walk_forward(
             continue
         switches = sum(
             current != previous
-            for previous, current in zip(selections, selections[1:])
+            for previous, current in pairwise(selections)
         )
         opportunities = len(selections) - 1
         longest_run = 1
         current_run = 1
-        for previous, current in zip(selections, selections[1:]):
+        for previous, current in pairwise(selections):
             if current == previous:
                 current_run += 1
                 longest_run = max(longest_run, current_run)
@@ -1052,8 +1053,10 @@ def format_report(
 def format_eligibility_report(rows: list[Eligibility]) -> str:
     """Show why resolved market/source/cutoff opportunities were excluded."""
     lines = [
-        "data_quality source  cutoff  candidates  eligible  missing_open  "
-        "missing_cutoff  missing_book  no_fill  partial_fills"
+        (
+            "data_quality source  cutoff  candidates  eligible  missing_open  "
+            "missing_cutoff  missing_book  no_fill  partial_fills"
+        )
     ]
     for row in rows:
         lines.append(
@@ -1069,8 +1072,10 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
 def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
     """Format a paired common-support latency sensitivity table."""
     lines = [
-        "source  cutoff  latency  eligible  common  common_pnl  common_roi  "
-        "delta_vs_base          delta_95%_ci"
+        (
+            "source  cutoff  latency  eligible  common  common_pnl  common_roi  "
+            "delta_vs_base          delta_95%_ci"
+        )
     ]
     for row in rows:
         roi = f"{row.roi:>10.1%}" if row.roi is not None else f"{'n/a':>10}"
@@ -1141,8 +1146,10 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         )
 
     lines = [
-        "source  fold  cutoff  train_n  train_roi  runner_up  margin  test_n  "
-        "test_pnl  test_roi  train_start  train_end  test_start  test_end"
+        (
+            "source  fold  cutoff  train_n  train_roi  runner_up  margin  test_n  "
+            "test_pnl  test_roi  train_start  train_end  test_start  test_end"
+        )
     ]
     for row in run.folds:
         runner_up = (

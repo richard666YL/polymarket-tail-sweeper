@@ -89,12 +89,20 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
     if not folds:
         lines.extend(
             [
-                '<rect x="60" y="120" width="840" height="310" rx="8" '
-                'fill="#F7F9F9" stroke="#CCD1D1"/>',
-                '<text x="480" y="270" text-anchor="middle" font-family="sans-serif" '
-                'font-size="18" fill="#566573">No eligible walk-forward folds</text>',
-                '<text x="480" y="302" text-anchor="middle" font-family="sans-serif" '
-                'font-size="13" fill="#7B7D7D">No results were generated or filled in.</text>',
+                (
+                    '<rect x="60" y="120" width="840" height="310" rx="8" '
+                    'fill="#F7F9F9" stroke="#CCD1D1"/>'
+                ),
+                (
+                    '<text x="480" y="270" text-anchor="middle" '
+                    'font-family="sans-serif" font-size="18" fill="#566573">'
+                    "No eligible walk-forward folds</text>"
+                ),
+                (
+                    '<text x="480" y="302" text-anchor="middle" '
+                    'font-family="sans-serif" font-size="13" fill="#7B7D7D">'
+                    "No results were generated or filled in.</text>"
+                ),
                 '</svg>',
             ]
         )
@@ -237,11 +245,16 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
 
     lines.extend(
         [
-            '<text x="508" y="474" text-anchor="middle" font-family="sans-serif" '
-            'font-size="12" fill="#34495E">Test fold</text>',
-            '<text x="22" y="270" text-anchor="middle" font-family="sans-serif" '
-            'font-size="12" fill="#34495E" transform="rotate(-90 22 270)">'
-            'Cumulative OOS PnL (USDC)</text>',
+            (
+                '<text x="508" y="474" text-anchor="middle" '
+                'font-family="sans-serif" font-size="12" fill="#34495E">'
+                "Test fold</text>"
+            ),
+            (
+                '<text x="22" y="270" text-anchor="middle" '
+                'font-family="sans-serif" font-size="12" fill="#34495E" '
+                'transform="rotate(-90 22 270)">Cumulative OOS PnL (USDC)</text>'
+            ),
         ]
     )
     legend_x = 90
