@@ -325,7 +325,7 @@ def write_walk_forward_export(
     write_walk_forward_chart(run, chart_path)
 
     manifest = {
-        "schema_version": 15,
+        "schema_version": 16,
         "software_version": software_version,
         "database_sha256": database_digest,
         "parameters": parameters,

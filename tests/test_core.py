@@ -207,6 +207,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("delta_95%_ci", sweep_report)
             self.assertIn("Common support", sweep_report)
             self.assertIn("Exploratory warning", sweep_report)
+            self.assertIn("Degenerate bootstrap warning", sweep_report)
             self.assertIn("samples=[100]", sweep_report)
             self.assertIn("block_sizes=[2]", sweep_report)
 
@@ -281,6 +282,7 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("seed=42", report)
         self.assertIn("block_size=2", report)
         self.assertIn("latency_ms=[0]", report)
+        self.assertIn("Degenerate bootstrap warning", report)
 
     def test_rejects_invalid_bootstrap_configuration(self) -> None:
         with self.assertRaises(ValueError):
@@ -626,7 +628,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.25.0",
+                software_version="0.26.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -717,11 +719,38 @@ class WalkForwardTests(unittest.TestCase):
 
         independent, blocked = run.robustness
         self.assertEqual(independent.test_markets, 8)
+        self.assertEqual(independent.bootstrap_blocks_per_draw, 8)
+        self.assertEqual(blocked.bootstrap_blocks_per_draw, 2)
+        self.assertFalse(independent.bootstrap_degenerate)
+        self.assertFalse(blocked.bootstrap_degenerate)
         self.assertEqual(independent.roi, blocked.roi)
         self.assertNotEqual(
             (independent.roi_ci_low, independent.roi_ci_high),
             (blocked.roi_ci_low, blocked.roi_ci_high),
         )
+
+    def test_warns_when_bootstrap_block_spans_entire_oos_sample(self) -> None:
+        results = [
+            self._result(1_000 + index * 300, 60, pnl)
+            for index, pnl in enumerate([1, 1, 1, 1, 5, -5])
+        ]
+        run = run_walk_forward(
+            results,
+            [60],
+            train_size=4,
+            test_size=2,
+            bootstrap_samples=100,
+            bootstrap_block_size=2,
+            seed=42,
+        )
+
+        robustness = run.robustness[0]
+        self.assertEqual(robustness.test_markets, 2)
+        self.assertEqual(robustness.bootstrap_blocks_per_draw, 1)
+        self.assertTrue(robustness.bootstrap_degenerate)
+        report = format_walk_forward(run)
+        self.assertIn("blocks/draw=1", report)
+        self.assertIn("cannot estimate sampling uncertainty", report)
 
     def test_benchmark_delta_uses_same_block_size_robustness(self) -> None:
         adaptive_path = [1, 1, 1, 1, 10, 10, 10, -2, -2, -2, -2, -2]
@@ -792,7 +821,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.25.0",
+                software_version="0.26.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -845,14 +874,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.25.0",
+                software_version="0.26.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.25.0",
+                software_version="0.26.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -861,8 +890,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 15)
-            self.assertEqual(manifest["software_version"], "0.25.0")
+            self.assertEqual(manifest["schema_version"], 16)
+            self.assertEqual(manifest["software_version"], "0.26.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -924,6 +953,20 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 [row["block_size"] for row in manifest["block_size_robustness"]],
                 [1, 2],
+            )
+            self.assertEqual(
+                [
+                    row["bootstrap_blocks_per_draw"]
+                    for row in manifest["block_size_robustness"]
+                ],
+                [2, 1],
+            )
+            self.assertEqual(
+                [
+                    row["bootstrap_degenerate"]
+                    for row in manifest["block_size_robustness"]
+                ],
+                [False, True],
             )
             self.assertEqual(
                 [row["bootstrap_block_size"] for row in manifest["benchmarks"]],

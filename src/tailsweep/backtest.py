@@ -150,6 +150,8 @@ class WalkForwardRobustness:
     roi: float
     roi_ci_low: float
     roi_ci_high: float
+    bootstrap_blocks_per_draw: int
+    bootstrap_degenerate: bool
     bootstrap_samples: int
     seed: int
 
@@ -721,6 +723,10 @@ def run_walk_forward(
                     roi=pnl / spent,
                     roi_ci_low=ci_low,
                     roi_ci_high=ci_high,
+                    bootstrap_blocks_per_draw=math.ceil(
+                        len(ordered_rows) / block_size
+                    ),
+                    bootstrap_degenerate=block_size >= len(ordered_rows),
                     bootstrap_samples=bootstrap_samples,
                     seed=seed,
                 )
@@ -1053,6 +1059,12 @@ def format_report(
             "Exploratory warning: groups with fewer than 20 trades are too small for "
             "a stability claim."
         )
+    if any(0 < row.trades <= bootstrap_block_size for row in summaries):
+        lines.append(
+            "Degenerate bootstrap warning: block_size >= trades for at least one "
+            "group, so each draw is only a circular rotation of the full sample and "
+            "cannot estimate sampling uncertainty."
+        )
     lines.append(
         f"ROI intervals: circular moving-block percentile bootstrap, 95%, "
         f"samples={bootstrap_samples}, block_size={bootstrap_block_size}, seed={seed}."
@@ -1114,6 +1126,14 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
         lines.append(
             "Exploratory warning: common-support groups with fewer than 20 markets are too "
             "small for a stable latency-effect claim."
+        )
+    if any(
+        0 < row.common_markets <= row.bootstrap_block_size for row in rows
+    ):
+        lines.append(
+            "Degenerate bootstrap warning: block_size >= common markets for at least "
+            "one paired group, so each draw is only a circular rotation of the full "
+            "sample and cannot estimate latency-effect uncertainty."
         )
     if rows:
         baselines = sorted({row.baseline_latency_ms for row in rows})
@@ -1240,17 +1260,26 @@ def format_walk_forward(run: WalkForwardRun) -> str:
     block_sizes = sorted({row.block_size for row in run.robustness})
     if len(block_sizes) > 1:
         lines.append(
-            "OOS block-size robustness source  block_size  markets      roi       roi_95%_ci"
+            "OOS block-size robustness source  block_size  blocks/draw  markets      "
+            "roi       roi_95%_ci"
         )
         for row in run.robustness:
             lines.append(
                 f"OOS robustness {row.source_kind:<8} {row.block_size:>10}  "
-                f"{row.test_markets:>7}  {row.roi:>7.1%}  "
+                f"{row.bootstrap_blocks_per_draw:>11}  {row.test_markets:>7}  "
+                f"{row.roi:>7.1%}  "
                 f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
             )
         lines.append(
             "Robustness note: point estimates and OOS markets are fixed; only the "
             "circular moving-block resampling assumption changes."
+        )
+    if any(row.bootstrap_degenerate for row in run.robustness):
+        lines.append(
+            "Degenerate bootstrap warning: block_size >= OOS markets for at least one "
+            "robustness row, so blocks/draw=1 and every draw is only a circular rotation "
+            "of the full sample. Its interval and benchmark support cannot estimate "
+            "sampling uncertainty; use a smaller predeclared block size."
         )
     if run.benchmarks:
         lines.append(

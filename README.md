@@ -87,6 +87,8 @@ tailsweep latency-sweep --bootstrap-block-size 12 --bootstrap-samples 10000
 
 默认区块长度为 `1`，等价于此前的独立市场 bootstrap。对于五分钟市场，`12` 代表约一小时的连续区块；它只是预先指定的敏感性情景，不是从现有结果中调出的“最佳”参数。正式研究应并列报告例如 `1 / 3 / 6 / 12` 的结果，并说明区块 bootstrap 仍不能消除长期非平稳性或数据缺失偏差。
 
+区块长度还必须相对于实际样本量解释：每次重采样需要的区块数为 `ceil(sample_size / block_size)`。当 `block_size >= sample_size` 时，每次抽样只会得到完整样本的一次循环移位，aggregate ROI 不变，置信区间会机械地退化为零宽；这不是高确定性的证据。普通回测、延迟敏感性和 walk-forward 报告都会明确警告该情形；walk-forward manifest 还保存 `bootstrap_blocks_per_draw` 与 `bootstrap_degenerate`，避免导出结果脱离方法限制后被误读。应在查看结果前选择小于预期样本量的区块长度，并并列披露其他合理长度。
+
 ## Walk-forward 样本外评估
 
 全样本比较 cutoff 后再汇报同一批数据的最佳结果会产生数据窥探。`walk-forward` 使用固定长度的滚动训练窗，只根据过去市场的 aggregate ROI 选择 cutoff，再把选择冻结并评估紧接着的非重叠测试窗：
@@ -161,6 +163,8 @@ tailsweep walk-forward --cutoffs 60,30,10 \
 ```
 
 稳健性表固定 cutoff 选择、测试市场、ROI 点估计和随机种子，只改变圆形移动区块的长度；因此区间宽度变化可直接反映结论对短期序列相关假设的敏感性。多个长度必须在查看结果前预先声明，不能事后选择最窄区间。它仍不能处理长期非平稳、缺失数据偏差或完整的模型选择不确定性。导出 manifest 会保存全部稳健性区间和参数。
+
+表中的 `blocks/draw` 显示每次 bootstrap 抽样实际拼接的区块数。若显示为 `1`，报告会标记退化警告：对应区间以及固定基准的 `bootstrap_support` 都无法估计抽样不确定性，只能说明完整样本的循环移位保持点估计不变。
 
 ### 固定规则样本外基准
 
