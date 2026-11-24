@@ -26,6 +26,32 @@ from tailsweep.reference import RollingTwap
 from tailsweep.storage import Store
 
 
+class ContinuousIntegrationTests(unittest.TestCase):
+    def test_ci_pins_actions_and_runs_declared_quality_checks(self) -> None:
+        workflow = (
+            Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("push:", workflow)
+        self.assertIn("pull_request:", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertIn('python-version: ["3.11", "3.12"]', workflow)
+        self.assertIn(
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+            workflow,
+        )
+        self.assertIn(
+            "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 "
+            "# v7.1.0",
+            workflow,
+        )
+        self.assertIn('python -m pip install -e ".[dev]"', workflow)
+        self.assertIn("python -m pytest -q", workflow)
+        self.assertIn("python -m ruff check .", workflow)
+        self.assertIn("python -m compileall -q src tests", workflow)
+        self.assertNotIn("secrets.", workflow)
+
+
 class FeeTests(unittest.TestCase):
     def test_crypto_fee_matches_official_table(self) -> None:
         self.assertEqual(taker_fee(100, 0.50), 1.75)
@@ -600,7 +626,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.23.0",
+                software_version="0.24.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -726,7 +752,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.23.0",
+                software_version="0.24.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -779,14 +805,14 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.23.0",
+                software_version="0.24.0",
                 database_digest=digest,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.23.0",
+                software_version="0.24.0",
                 database_digest=digest,
                 parameters=parameters,
             )
@@ -796,7 +822,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
             self.assertEqual(manifest["schema_version"], 14)
-            self.assertEqual(manifest["software_version"], "0.23.0")
+            self.assertEqual(manifest["software_version"], "0.24.0")
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])

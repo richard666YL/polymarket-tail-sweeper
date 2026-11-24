@@ -31,6 +31,18 @@ tailsweep collect --forever
 
 采集器如果在一个周期中途启动，会自动等待下一个完整周期，确保开盘 TWAP 不缺失；它也会自动回查数据库里尚未结算的旧市场。
 
+## 持续集成质量门禁
+
+`.github/workflows/ci.yml` 会在 `main` 推送和 pull request 上使用 Python 3.11 与 3.12 分别安装项目，并执行完整测试、Ruff 和 `compileall`。工作流设置 10 分钟超时、同一分支只保留最新运行，并把仓库权限限制为 `contents: read`；它不读取数据库、`.env`、API 密钥或任何交易账户。
+
+外部 Actions 固定到经核对的官方 release commit SHA，并在行尾保留版本标签以便审计；升级时必须同时更新 SHA、版本注释和对应测试。CI 只验证代码与合成测试，不会运行采集器、连接 Polymarket 私有凭据、生成实验结果或进行任何真钱操作。本地提交前仍可运行同一组命令：
+
+```bash
+python -m pytest -q
+python -m ruff check .
+python -m compileall -q src tests
+```
+
 ## 官方 TWAP 配置
 
 把以下四项写进本机 `.env`，不要发到聊天或提交到 Git：
