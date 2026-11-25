@@ -145,6 +145,12 @@ tailsweep walk-forward --cutoffs 60,30,10 \
 
 该表是预声明的敏感性分析，不用于事后挑选表现最好的窗口；ROI 仍是 paper-trading 样本外结果，且各窗口共享同一批有限市场，不能视为相互独立的重复实验。窗口结论仍可能受制度变化、缺失数据和候选 cutoff 集合影响，没有足够真实市场时只能标记为探索性。
 
+### 样本外折间一致性
+
+聚合 OOS ROI 可能由少数异常测试折驱动。每个参考源的汇总因此同时报告严格正收益测试折的 `positive_folds / folds`、对应比例和测试折 ROI 中位数。正好为零的折不计为盈利；偶数折的中位数使用中间两个折 ROI 的平均值。测试折均为既有的非重叠 OOS 窗口，指标不改变 cutoff 选择、样本纳入或 bootstrap 区间。
+
+这些指标只描述已观察路径的横向一致性：不同折共享滚动训练历史，且相邻市场仍可能受同一行情制度影响，因此盈利折比例不能当作独立伯努利试验，中位数也没有在此提供置信区间。它们不能替代 aggregate ROI 的区块 bootstrap、固定基准配对比较或回撤分析；折数较少或真实市场不足时仍只能标记为探索性。字段会写入确定性 manifest，方便研究附录核对聚合结果是否被少数折主导。
+
 ### 样本外 PnL 路径回撤
 
 聚合 ROI 可能掩盖中途的大幅亏损。每个参考源的 OOS 汇总因此按非重叠测试折的时间顺序累加 paper-trading PnL，并报告历史峰值到随后谷值的最大回撤、对应折号、持续折数及首次恢复前高的折号。计算从 OOS 开始前的累计 PnL `0` 起步，因此首折亏损会从 `peak_fold=0` 计量；样本结束仍未回到该峰值时明确显示 `unrecovered`，全程没有回撤时持续时间为 `0` 且路径显示为 `n/a`。
@@ -196,7 +202,7 @@ tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
   --export-dir reports/walk-forward-v1
 ```
 
-- `walk_forward_manifest.json` 记录软件版本、全部方法参数、输入数据库 SHA-256、complete-case 与内部时间轴覆盖、cutoff 选择稳定性、训练窗口敏感性、PnL 路径回撤及样本外汇总；
+- `walk_forward_manifest.json` 记录软件版本、全部方法参数、输入数据库 SHA-256、complete-case 与内部时间轴覆盖、cutoff 选择稳定性、训练窗口敏感性、折间一致性、PnL 路径回撤及样本外汇总；
 - manifest 的 `analysis_fingerprint` 对 schema 版本、软件版本、Git 代码修订、输入数据库 SHA-256、完整参数、候选 cutoff 及派生文件摘要做规范化 JSON 后计算 SHA-256；参数字典顺序或输出目录不同不会改变它，任何受纳入字段变化都会产生新的 64 位十六进制标识，便于研究附录和结果表确认是否来自同一实验配置；
 - `walk_forward_folds.csv` 记录每折的训练/测试边界、冻结的 cutoff、训练期第二名与选择边际、样本外结果及可选固定基准结果；
 - `walk_forward_oos.svg` 画出各参考源的累计样本外 PnL 路径，点的颜色表示每折仅由过去训练窗选出的 cutoff，并标注最大回撤峰值、谷值及已观察恢复点；SVG 不依赖额外绘图库，可直接用于研究附录；
