@@ -42,6 +42,7 @@ DRAWDOWN_MARKERS = {
     "trough": ("T", "#B71C1C"),
     "recovery": ("R", "#6A1B9A"),
 }
+MANIFEST_SCHEMA_VERSION = 17
 
 
 def database_sha256(path: Path) -> str:
@@ -51,6 +52,31 @@ def database_sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def analysis_fingerprint(
+    *,
+    software_version: str,
+    database_digest: str,
+    parameters: dict[str, Any],
+    candidate_cutoffs: tuple[int, ...],
+) -> str:
+    """Hash canonical experiment inputs for comparison across deterministic exports."""
+    payload = {
+        "manifest_schema_version": MANIFEST_SCHEMA_VERSION,
+        "software_version": software_version,
+        "database_sha256": database_digest,
+        "parameters": parameters,
+        "candidate_cutoffs": list(candidate_cutoffs),
+    }
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
 
 
 def _format_number(value: float) -> str:
@@ -324,8 +350,16 @@ def write_walk_forward_export(
 
     write_walk_forward_chart(run, chart_path)
 
+    fingerprint = analysis_fingerprint(
+        software_version=software_version,
+        database_digest=database_digest,
+        parameters=parameters,
+        candidate_cutoffs=run.candidate_cutoffs,
+    )
+
     manifest = {
-        "schema_version": 16,
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "analysis_fingerprint": fingerprint,
         "software_version": software_version,
         "database_sha256": database_digest,
         "parameters": parameters,
