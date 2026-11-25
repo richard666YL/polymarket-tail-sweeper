@@ -23,6 +23,7 @@ from tailsweep.export import (
     analysis_fingerprint,
     database_sha256,
     detect_code_revision,
+    verify_walk_forward_manifest,
     write_walk_forward_export,
 )
 from tailsweep.fees import taker_fee
@@ -633,7 +634,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.28.0",
+                software_version="0.29.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -826,7 +827,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.28.0",
+                software_version="0.29.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -839,31 +840,31 @@ class WalkForwardTests(unittest.TestCase):
 
     def test_analysis_fingerprint_is_canonical_and_configuration_sensitive(self) -> None:
         first = analysis_fingerprint(
-            software_version="0.28.0",
+            software_version="0.29.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         reordered = analysis_fingerprint(
-            software_version="0.28.0",
+            software_version="0.29.0",
             database_digest="a" * 64,
             parameters={"cutoffs": [10, 60], "seed": 42},
             candidate_cutoffs=(10, 60),
         )
         changed_parameter = analysis_fingerprint(
-            software_version="0.28.0",
+            software_version="0.29.0",
             database_digest="a" * 64,
             parameters={"seed": 43, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_database = analysis_fingerprint(
-            software_version="0.28.0",
+            software_version="0.29.0",
             database_digest="b" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_revision = analysis_fingerprint(
-            software_version="0.28.0",
+            software_version="0.29.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
@@ -884,6 +885,52 @@ class WalkForwardTests(unittest.TestCase):
         commit = revision.removesuffix("-dirty")
         self.assertEqual(len(commit), 40)
         self.assertTrue(all(character in "0123456789abcdef" for character in commit))
+
+    def test_manifest_verifier_detects_tampering_and_database_mismatch(self) -> None:
+        run = run_walk_forward([], [60], train_size=5, test_size=2)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "snapshot.db"
+            database.write_bytes(b"fixed research snapshot")
+            manifest_path, _, _ = write_walk_forward_export(
+                run,
+                root / "export",
+                software_version="0.29.0",
+                database_digest=database_sha256(database),
+                parameters={"cutoffs": [60], "seed": 42},
+                code_revision="e" * 40,
+            )
+
+            fingerprint, database_verified = verify_walk_forward_manifest(
+                manifest_path
+            )
+            verified_fingerprint, database_verified_with_snapshot = (
+                verify_walk_forward_manifest(
+                    manifest_path,
+                    database_path=database,
+                )
+            )
+            self.assertEqual(fingerprint, verified_fingerprint)
+            self.assertFalse(database_verified)
+            self.assertTrue(database_verified_with_snapshot)
+
+            wrong_database = root / "wrong.db"
+            wrong_database.write_bytes(b"different snapshot")
+            with self.assertRaisesRegex(ValueError, "database_sha256 mismatch"):
+                verify_walk_forward_manifest(
+                    manifest_path,
+                    database_path=wrong_database,
+                )
+
+            tampered = json.loads(manifest_path.read_text(encoding="utf-8"))
+            tampered["parameters"]["seed"] = 43
+            tampered_path = root / "tampered.json"
+            tampered_path.write_text(
+                json.dumps(tampered, ensure_ascii=False, sort_keys=True),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "analysis_fingerprint mismatch"):
+                verify_walk_forward_manifest(tampered_path)
 
     def test_export_is_deterministic_and_records_provenance(self) -> None:
         results: list[Result] = []
@@ -927,7 +974,7 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.28.0",
+                software_version="0.29.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -935,7 +982,7 @@ class WalkForwardTests(unittest.TestCase):
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.28.0",
+                software_version="0.29.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -945,8 +992,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 18)
-            self.assertEqual(manifest["software_version"], "0.28.0")
+            self.assertEqual(manifest["schema_version"], 19)
+            self.assertEqual(manifest["software_version"], "0.29.0")
             self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
@@ -955,7 +1002,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 manifest["analysis_fingerprint"],
                 analysis_fingerprint(
-                    software_version="0.28.0",
+                    software_version="0.29.0",
                     database_digest=digest,
                     parameters=parameters,
                     candidate_cutoffs=(10, 60),

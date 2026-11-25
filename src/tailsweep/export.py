@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import hmac
 import json
 import re
 import subprocess
@@ -44,7 +45,7 @@ DRAWDOWN_MARKERS = {
     "trough": ("T", "#B71C1C"),
     "recovery": ("R", "#6A1B9A"),
 }
-MANIFEST_SCHEMA_VERSION = 18
+MANIFEST_SCHEMA_VERSION = 19
 
 
 def database_sha256(path: Path) -> str:
@@ -113,6 +114,77 @@ def analysis_fingerprint(
         allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
+
+
+def verify_walk_forward_manifest(
+    manifest_path: Path, *, database_path: Path | None = None
+) -> tuple[str, bool]:
+    """Verify manifest fingerprint and optionally the referenced database snapshot."""
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read manifest: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise TypeError("manifest root must be a JSON object")
+    required = {
+        "schema_version",
+        "analysis_fingerprint",
+        "software_version",
+        "code_revision",
+        "database_sha256",
+        "parameters",
+        "candidate_cutoffs",
+    }
+    missing = sorted(required - manifest.keys())
+    if missing:
+        raise ValueError(f"manifest missing required fields: {', '.join(missing)}")
+    if manifest["schema_version"] != MANIFEST_SCHEMA_VERSION:
+        raise ValueError(
+            "unsupported manifest schema: "
+            f"expected {MANIFEST_SCHEMA_VERSION}, got {manifest['schema_version']}"
+        )
+    fingerprint = manifest["analysis_fingerprint"]
+    software_version = manifest["software_version"]
+    code_revision = manifest["code_revision"]
+    database_digest = manifest["database_sha256"]
+    parameters = manifest["parameters"]
+    candidate_cutoffs = manifest["candidate_cutoffs"]
+    if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+        raise ValueError("analysis_fingerprint must be 64 lowercase hexadecimal characters")
+    if not isinstance(software_version, str):
+        raise TypeError("software_version must be a string")
+    if code_revision is not None and not isinstance(code_revision, str):
+        raise TypeError("code_revision must be a string or null")
+    if not isinstance(database_digest, str) or re.fullmatch(r"[0-9a-f]{64}", database_digest) is None:
+        raise ValueError("database_sha256 must be 64 lowercase hexadecimal characters")
+    if not isinstance(parameters, dict):
+        raise TypeError("parameters must be a JSON object")
+    if not isinstance(candidate_cutoffs, list) or not all(
+        isinstance(cutoff, int) and not isinstance(cutoff, bool)
+        for cutoff in candidate_cutoffs
+    ):
+        raise TypeError("candidate_cutoffs must be an integer list")
+    try:
+        expected = analysis_fingerprint(
+            software_version=software_version,
+            database_digest=database_digest,
+            parameters=parameters,
+            candidate_cutoffs=tuple(candidate_cutoffs),
+            code_revision=code_revision,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"manifest fingerprint inputs are not canonical JSON: {exc}") from exc
+    if not hmac.compare_digest(fingerprint, expected):
+        raise ValueError("analysis_fingerprint mismatch")
+    database_verified = database_path is not None
+    if database_path is not None:
+        try:
+            observed_digest = database_sha256(database_path)
+        except OSError as exc:
+            raise ValueError(f"cannot read database snapshot: {exc}") from exc
+        if not hmac.compare_digest(database_digest, observed_digest):
+            raise ValueError("database_sha256 mismatch")
+    return fingerprint, database_verified
 
 
 def _format_number(value: float) -> str:

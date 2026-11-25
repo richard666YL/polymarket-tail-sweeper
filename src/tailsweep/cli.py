@@ -22,7 +22,12 @@ from .backtest import (
 from .collector import collect
 from .config import load_settings
 from .discovery import GammaClient, format_market
-from .export import database_sha256, detect_code_revision, write_walk_forward_export
+from .export import (
+    database_sha256,
+    detect_code_revision,
+    verify_walk_forward_manifest,
+    write_walk_forward_export,
+)
 from .storage import Store
 
 
@@ -86,6 +91,13 @@ def _parser() -> argparse.ArgumentParser:
         "--export-dir",
         help="write deterministic aggregate JSON/CSV research artifacts",
     )
+    verify_export = sub.add_parser(
+        "verify-export", help="verify a deterministic research manifest"
+    )
+    verify_export.add_argument("manifest", help="walk_forward_manifest.json path")
+    verify_export.add_argument(
+        "--database", help="optional SQLite snapshot to compare by SHA-256"
+    )
     return parser
 
 
@@ -97,6 +109,19 @@ async def _discover() -> None:
 
 def main() -> None:
     args = _parser().parse_args()
+    if args.command == "verify-export":
+        try:
+            fingerprint, database_verified = verify_walk_forward_manifest(
+                Path(args.manifest),
+                database_path=Path(args.database) if args.database else None,
+            )
+        except (TypeError, ValueError) as exc:
+            raise SystemExit(f"verification_failed: {exc}") from exc
+        database_status = "verified" if database_verified else "not_checked"
+        print(
+            f"manifest_ok fingerprint={fingerprint} database={database_status}"
+        )
+        return
     settings = load_settings()
     if args.command == "doctor":
         store = Store(settings.db_path)

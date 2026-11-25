@@ -211,6 +211,16 @@ SVG 只画自适应规则的累计路径；固定基准的逐折数值保存在 
 
 导出会在本地 Git 元数据可用时自动把 40 位 `HEAD` 写入 `code_revision`；工作树有已跟踪或未跟踪改动时追加 `-dirty`，提醒当前运行不能由该 commit 单独重建。通过 wheel 等不含 Git 元数据的环境运行时字段为 `null`，不会伪造 revision。检测只调用本地只读 Git 命令，不联网，也不记录仓库路径、diff 或文件名。
 
+导出后可重新计算 manifest fingerprint，并可选核对当时的只读数据库快照：
+
+```bash
+tailsweep verify-export reports/walk-forward-v1/walk_forward_manifest.json
+tailsweep verify-export reports/walk-forward-v1/walk_forward_manifest.json \
+  --database data/research-snapshot.db
+```
+
+成功时命令打印 fingerprint 及数据库是 `verified` 还是 `not_checked`；schema 不支持、必要字段缺失、参数被修改、fingerprint 不匹配或数据库 SHA-256 不一致时返回失败。验证过程只读取 JSON 和可选数据库文件，不连接市场、不修改文件，也不需要采集或交易凭证。
+
 `analysis_fingerprint` 是实验输入身份标识，不是 Git commit 签名、文件真实性证明或研究结果哈希。`code_revision=null` 时仍应在外部记录构建来源；`-dirty` 只能提示存在未提交内容，不能保存或恢复这些改动。正式引用应同时保留 manifest、对应 commit 和只读数据库快照。标识也不证明输入数据完整、方法正确或结果具有统计显著性。
 
 ## 延迟敏感性
