@@ -119,7 +119,8 @@ def main() -> None:
             raise SystemExit(f"verification_failed: {exc}") from exc
         database_status = "verified" if database_verified else "not_checked"
         print(
-            f"manifest_ok fingerprint={fingerprint} database={database_status}"
+            f"manifest_ok fingerprint={fingerprint} artifacts=verified "
+            f"database={database_status}"
         )
         return
     settings = load_settings()

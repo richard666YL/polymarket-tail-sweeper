@@ -45,16 +45,21 @@ DRAWDOWN_MARKERS = {
     "trough": ("T", "#B71C1C"),
     "recovery": ("R", "#6A1B9A"),
 }
-MANIFEST_SCHEMA_VERSION = 19
+MANIFEST_SCHEMA_VERSION = 20
 
 
-def database_sha256(path: Path) -> str:
-    """Hash the exact SQLite input without exposing its contents or local path."""
+def file_sha256(path: Path) -> str:
+    """Hash a file in deterministic chunks."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def database_sha256(path: Path) -> str:
+    """Hash the exact SQLite input without exposing its contents or local path."""
+    return file_sha256(path)
 
 
 def detect_code_revision(root: Path | None = None) -> str | None:
@@ -96,6 +101,7 @@ def analysis_fingerprint(
     parameters: dict[str, Any],
     candidate_cutoffs: tuple[int, ...],
     code_revision: str | None = None,
+    artifacts: dict[str, str] | None = None,
 ) -> str:
     """Hash canonical experiment inputs for comparison across deterministic exports."""
     payload = {
@@ -105,6 +111,7 @@ def analysis_fingerprint(
         "parameters": parameters,
         "candidate_cutoffs": list(candidate_cutoffs),
         "code_revision": code_revision,
+        "artifacts": artifacts or {},
     }
     canonical = json.dumps(
         payload,
@@ -134,6 +141,8 @@ def verify_walk_forward_manifest(
         "database_sha256",
         "parameters",
         "candidate_cutoffs",
+        "files",
+        "artifacts",
     }
     missing = sorted(required - manifest.keys())
     if missing:
@@ -149,6 +158,8 @@ def verify_walk_forward_manifest(
     database_digest = manifest["database_sha256"]
     parameters = manifest["parameters"]
     candidate_cutoffs = manifest["candidate_cutoffs"]
+    files = manifest["files"]
+    artifacts = manifest["artifacts"]
     if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
         raise ValueError("analysis_fingerprint must be 64 lowercase hexadecimal characters")
     if not isinstance(software_version, str):
@@ -164,6 +175,28 @@ def verify_walk_forward_manifest(
         for cutoff in candidate_cutoffs
     ):
         raise TypeError("candidate_cutoffs must be an integer list")
+    if (
+        not isinstance(files, dict)
+        or set(files) != {"chart", "folds"}
+        or not all(isinstance(name, str) for name in files.values())
+    ):
+        raise TypeError("files must map chart and folds to filenames")
+    expected_artifact_names = set(files.values())
+    if (
+        not isinstance(artifacts, dict)
+        or set(artifacts) != expected_artifact_names
+        or not all(
+            isinstance(digest, str)
+            and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+            for digest in artifacts.values()
+        )
+    ):
+        raise ValueError("artifacts must map exported filenames to SHA-256 digests")
+    if any(
+        not name or Path(name).name != name or name in {".", ".."}
+        for name in expected_artifact_names
+    ):
+        raise ValueError("artifact paths must be plain filenames")
     try:
         expected = analysis_fingerprint(
             software_version=software_version,
@@ -171,11 +204,22 @@ def verify_walk_forward_manifest(
             parameters=parameters,
             candidate_cutoffs=tuple(candidate_cutoffs),
             code_revision=code_revision,
+            artifacts=artifacts,
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"manifest fingerprint inputs are not canonical JSON: {exc}") from exc
     if not hmac.compare_digest(fingerprint, expected):
         raise ValueError("analysis_fingerprint mismatch")
+    for name, recorded_digest in artifacts.items():
+        artifact_path = manifest_path.parent / name
+        if artifact_path.is_symlink():
+            raise ValueError(f"artifact must not be a symbolic link: {name}")
+        try:
+            observed_digest = file_sha256(artifact_path)
+        except OSError as exc:
+            raise ValueError(f"cannot read artifact {name}: {exc}") from exc
+        if not hmac.compare_digest(recorded_digest, observed_digest):
+            raise ValueError(f"artifact SHA-256 mismatch: {name}")
     database_verified = database_path is not None
     if database_path is not None:
         try:
@@ -459,12 +503,24 @@ def write_walk_forward_export(
 
     write_walk_forward_chart(run, chart_path)
 
+    with folds_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=FOLD_FIELDS, lineterminator="\n")
+        writer.writeheader()
+        for fold in run.folds:
+            writer.writerow(asdict(fold))
+
+    artifacts = {
+        chart_path.name: file_sha256(chart_path),
+        folds_path.name: file_sha256(folds_path),
+    }
+
     fingerprint = analysis_fingerprint(
         software_version=software_version,
         database_digest=database_digest,
         parameters=parameters,
         candidate_cutoffs=run.candidate_cutoffs,
         code_revision=code_revision,
+        artifacts=artifacts,
     )
 
     manifest = {
@@ -484,16 +540,11 @@ def write_walk_forward_export(
         "block_size_robustness": [asdict(row) for row in run.robustness],
         "benchmarks": [asdict(row) for row in run.benchmarks],
         "files": {"chart": chart_path.name, "folds": folds_path.name},
+        "artifacts": artifacts,
     }
     manifest_path.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
-
-    with folds_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=FOLD_FIELDS, lineterminator="\n")
-        writer.writeheader()
-        for fold in run.folds:
-            writer.writerow(asdict(fold))
 
     return manifest_path, folds_path, chart_path
