@@ -3,6 +3,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
+import subprocess
 from dataclasses import asdict
 from html import escape
 from pathlib import Path
@@ -42,7 +44,7 @@ DRAWDOWN_MARKERS = {
     "trough": ("T", "#B71C1C"),
     "recovery": ("R", "#6A1B9A"),
 }
-MANIFEST_SCHEMA_VERSION = 17
+MANIFEST_SCHEMA_VERSION = 18
 
 
 def database_sha256(path: Path) -> str:
@@ -54,12 +56,45 @@ def database_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def detect_code_revision(root: Path | None = None) -> str | None:
+    """Return Git HEAD with a dirty suffix, or None when provenance is unavailable."""
+    repository_root = root or Path(__file__).resolve().parents[2]
+    try:
+        revision_result = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=repository_root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=2,
+        )
+        status_result = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all"],
+            cwd=repository_root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    revision = revision_result.stdout.strip().lower()
+    if (
+        revision_result.returncode != 0
+        or status_result.returncode != 0
+        or re.fullmatch(r"[0-9a-f]{40}", revision) is None
+    ):
+        return None
+    return f"{revision}-dirty" if status_result.stdout.strip() else revision
+
+
 def analysis_fingerprint(
     *,
     software_version: str,
     database_digest: str,
     parameters: dict[str, Any],
     candidate_cutoffs: tuple[int, ...],
+    code_revision: str | None = None,
 ) -> str:
     """Hash canonical experiment inputs for comparison across deterministic exports."""
     payload = {
@@ -68,6 +103,7 @@ def analysis_fingerprint(
         "database_sha256": database_digest,
         "parameters": parameters,
         "candidate_cutoffs": list(candidate_cutoffs),
+        "code_revision": code_revision,
     }
     canonical = json.dumps(
         payload,
@@ -341,6 +377,7 @@ def write_walk_forward_export(
     software_version: str,
     database_digest: str,
     parameters: dict[str, Any],
+    code_revision: str | None = None,
 ) -> tuple[Path, Path, Path]:
     """Write deterministic aggregate research artifacts; never include raw market data."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -355,11 +392,13 @@ def write_walk_forward_export(
         database_digest=database_digest,
         parameters=parameters,
         candidate_cutoffs=run.candidate_cutoffs,
+        code_revision=code_revision,
     )
 
     manifest = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "analysis_fingerprint": fingerprint,
+        "code_revision": code_revision,
         "software_version": software_version,
         "database_sha256": database_digest,
         "parameters": parameters,

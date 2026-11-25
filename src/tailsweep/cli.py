@@ -22,7 +22,7 @@ from .backtest import (
 from .collector import collect
 from .config import load_settings
 from .discovery import GammaClient, format_market
-from .export import database_sha256, write_walk_forward_export
+from .export import database_sha256, detect_code_revision, write_walk_forward_export
 from .storage import Store
 
 
@@ -245,6 +245,7 @@ def main() -> None:
                 Path(args.export_dir),
                 software_version=__version__,
                 database_digest=database_sha256(settings.db_path),
+                code_revision=detect_code_revision(),
                 parameters={
                     "cutoffs": list(run.candidate_cutoffs),
                     "stake": args.stake,

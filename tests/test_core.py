@@ -22,6 +22,7 @@ from tailsweep.domain import Market
 from tailsweep.export import (
     analysis_fingerprint,
     database_sha256,
+    detect_code_revision,
     write_walk_forward_export,
 )
 from tailsweep.fees import taker_fee
@@ -632,7 +633,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.27.0",
+                software_version="0.28.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -825,7 +826,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.27.0",
+                software_version="0.28.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -838,35 +839,51 @@ class WalkForwardTests(unittest.TestCase):
 
     def test_analysis_fingerprint_is_canonical_and_configuration_sensitive(self) -> None:
         first = analysis_fingerprint(
-            software_version="0.27.0",
+            software_version="0.28.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         reordered = analysis_fingerprint(
-            software_version="0.27.0",
+            software_version="0.28.0",
             database_digest="a" * 64,
             parameters={"cutoffs": [10, 60], "seed": 42},
             candidate_cutoffs=(10, 60),
         )
         changed_parameter = analysis_fingerprint(
-            software_version="0.27.0",
+            software_version="0.28.0",
             database_digest="a" * 64,
             parameters={"seed": 43, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_database = analysis_fingerprint(
-            software_version="0.27.0",
+            software_version="0.28.0",
             database_digest="b" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
+        )
+        changed_revision = analysis_fingerprint(
+            software_version="0.28.0",
+            database_digest="a" * 64,
+            parameters={"seed": 42, "cutoffs": [10, 60]},
+            candidate_cutoffs=(10, 60),
+            code_revision="c" * 40,
         )
 
         self.assertEqual(first, reordered)
         self.assertNotEqual(first, changed_parameter)
         self.assertNotEqual(first, changed_database)
+        self.assertNotEqual(first, changed_revision)
         self.assertEqual(len(first), 64)
         self.assertTrue(all(character in "0123456789abcdef" for character in first))
+
+    def test_code_revision_marks_uncommitted_work_without_exposing_paths(self) -> None:
+        revision = detect_code_revision(Path(__file__).resolve().parents[1])
+
+        self.assertIsNotNone(revision)
+        commit = revision.removesuffix("-dirty")
+        self.assertEqual(len(commit), 40)
+        self.assertTrue(all(character in "0123456789abcdef" for character in commit))
 
     def test_export_is_deterministic_and_records_provenance(self) -> None:
         results: list[Result] = []
@@ -910,15 +927,17 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.27.0",
+                software_version="0.28.0",
                 database_digest=digest,
+                code_revision="d" * 40,
                 parameters=parameters,
             )
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.27.0",
+                software_version="0.28.0",
                 database_digest=digest,
+                code_revision="d" * 40,
                 parameters=parameters,
             )
 
@@ -926,8 +945,9 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 17)
-            self.assertEqual(manifest["software_version"], "0.27.0")
+            self.assertEqual(manifest["schema_version"], 18)
+            self.assertEqual(manifest["software_version"], "0.28.0")
+            self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
             self.assertEqual(manifest["candidate_cutoffs"], [10, 60])
@@ -935,10 +955,11 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 manifest["analysis_fingerprint"],
                 analysis_fingerprint(
-                    software_version="0.27.0",
+                    software_version="0.28.0",
                     database_digest=digest,
                     parameters=parameters,
                     candidate_cutoffs=(10, 60),
+                    code_revision="d" * 40,
                 ),
             )
             self.assertEqual(
