@@ -37,7 +37,7 @@ FOLD_FIELDS = [
 ]
 
 CHART_WIDTH = 960
-CHART_HEIGHT = 560
+CHART_HEIGHT = 720
 SOURCE_COLORS = ["#176B87", "#9A4D00", "#5B4B8A", "#2E7D32"]
 CUTOFF_COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00"]
 DRAWDOWN_MARKERS = {
@@ -46,7 +46,7 @@ DRAWDOWN_MARKERS = {
     "recovery": ("R", "#6A1B9A"),
 }
 WORST_FOLD_MARKER = ("W", "#7D6608")
-MANIFEST_SCHEMA_VERSION = 24
+MANIFEST_SCHEMA_VERSION = 25
 
 
 def file_sha256(path: Path) -> str:
@@ -239,11 +239,11 @@ def _format_number(value: float) -> str:
 def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
     """Render a dependency-free, deterministic SVG of aggregate OOS fold results."""
     folds = sorted(run.folds, key=lambda row: (row.source_kind, row.fold))
-    title = "Paper-trading walk-forward: cumulative OOS PnL"
+    title = "Paper-trading walk-forward: OOS path and fold ROI"
     description = (
-        "Aggregate non-overlapping test-fold PnL. Marker color shows the cutoff "
-        "selected using the preceding training window. Ring labels mark the maximum "
-        "drawdown peak, trough, and recovery when observed."
+        "Top: cumulative non-overlapping test-fold PnL. Bottom: each fold ROI, "
+        "normalized by test spend. Marker color shows the cutoff selected using the "
+        "preceding training window."
     )
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -288,16 +288,22 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return
 
-    series: dict[str, list[tuple[int, float, int, float]]] = {}
+    series: dict[str, list[tuple[int, float, int, float, float]]] = {}
     cumulative_by_source: dict[str, float] = {}
     for fold in folds:
         cumulative = cumulative_by_source.get(fold.source_kind, 0.0) + fold.test_pnl
         cumulative_by_source[fold.source_kind] = cumulative
         series.setdefault(fold.source_kind, []).append(
-            (fold.fold, cumulative, fold.selected_cutoff, fold.test_pnl)
+            (
+                fold.fold,
+                cumulative,
+                fold.selected_cutoff,
+                fold.test_pnl,
+                fold.test_roi,
+            )
         )
 
-    left, right, top, bottom = 90.0, 925.0, 115.0, 425.0
+    left, right, top, bottom = 90.0, 925.0, 110.0, 390.0
     plot_width = right - left
     plot_height = bottom - top
     max_fold = max(row.fold for row in folds)
@@ -368,19 +374,19 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         points = series[source]
         coordinates = [(left, y_position(0.0))] + [
             (x_position(fold), y_position(cumulative))
-            for fold, cumulative, _, _ in points
+            for fold, cumulative, _, _, _ in points
         ]
         points_text = " ".join(f"{x:.1f},{y:.1f}" for x, y in coordinates)
         lines.append(
             f'<polyline points="{points_text}" fill="none" '
             f'stroke="{source_colors[source]}" stroke-width="2.5"/>'
         )
-        for fold_number, cumulative, cutoff, fold_pnl in points:
+        for fold_number, cumulative, cutoff, fold_pnl, fold_roi in points:
             x = x_position(fold_number)
             y = y_position(cumulative)
             tooltip = (
                 f"{source} fold {fold_number}: cutoff {cutoff}s, fold PnL "
-                f"{_format_number(fold_pnl)} USDC, cumulative "
+                f"{_format_number(fold_pnl)} USDC, fold ROI {fold_roi:.2%}, cumulative "
                 f"{_format_number(cumulative)} USDC"
             )
             lines.append(
@@ -393,7 +399,7 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             continue
         cumulative_by_fold = {0: 0.0} | {
             fold_number: cumulative
-            for fold_number, cumulative, _, _ in points
+            for fold_number, cumulative, _, _, _ in points
         }
         if summary.max_drawdown > 0:
             marker_folds = [
@@ -428,7 +434,7 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         worst_point = next(
             (
                 (cumulative, fold_pnl)
-                for fold_number, cumulative, _, fold_pnl in points
+                for fold_number, cumulative, _, fold_pnl, _ in points
                 if fold_number == worst_fold
             ),
             None,
@@ -457,10 +463,66 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'fill="{color}" pointer-events="none">{label}</text>'
             )
 
+    roi_top, roi_bottom = 475.0, 600.0
+    roi_values = [0.0] + [
+        point[4] for points in series.values() for point in points
+    ]
+    roi_min, roi_max = min(roi_values), max(roi_values)
+    if roi_min == roi_max:
+        roi_padding = max(0.01, abs(roi_min) * 0.1)
+    else:
+        roi_padding = (roi_max - roi_min) * 0.1
+    roi_min -= roi_padding
+    roi_max += roi_padding
+
+    def roi_y_position(value: float) -> float:
+        return roi_bottom - (
+            (value - roi_min) / (roi_max - roi_min)
+        ) * (roi_bottom - roi_top)
+
+    lines.append(
+        f'<rect x="{left:.1f}" y="{roi_top:.1f}" width="{plot_width:.1f}" '
+        f'height="{roi_bottom - roi_top:.1f}" fill="#FBFCFC" stroke="#D5D8DC"/>'
+    )
+    roi_ticks = sorted({roi_min, 0.0, roi_max})
+    for value in roi_ticks:
+        y = roi_y_position(value)
+        is_zero = value == 0.0
+        lines.append(
+            f'<line x1="{left:.1f}" y1="{y:.1f}" x2="{right:.1f}" y2="{y:.1f}" '
+            f'stroke="{"#7B7D7D" if is_zero else "#E5E7E9"}" '
+            f'stroke-width="{1.2 if is_zero else 1}"/>'
+        )
+        lines.append(
+            f'<text x="{left - 10:.1f}" y="{y + 4:.1f}" text-anchor="end" '
+            f'font-family="sans-serif" font-size="11" fill="#5D6D7E">{value:.1%}</text>'
+        )
+    source_names = sorted(series)
+    zero_roi_y = roi_y_position(0.0)
+    for source_index, source in enumerate(source_names):
+        offset = (source_index - (len(source_names) - 1) / 2) * 8
+        for fold_number, _, cutoff, fold_pnl, fold_roi in series[source]:
+            x = x_position(fold_number) + offset
+            y = roi_y_position(fold_roi)
+            tooltip = (
+                f"{source} fold {fold_number}: fold ROI {fold_roi:.2%}, fold PnL "
+                f"{_format_number(fold_pnl)} USDC, cutoff {cutoff}s"
+            )
+            lines.append(
+                f'<line x1="{x:.1f}" y1="{zero_roi_y:.1f}" x2="{x:.1f}" '
+                f'y2="{y:.1f}" stroke="{source_colors[source]}" stroke-width="1.5"/>'
+            )
+            lines.append(
+                f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" '
+                f'fill="{cutoff_colors[cutoff]}" stroke="{source_colors[source]}" '
+                f'stroke-width="2" data-fold-roi="{fold_roi:.12g}" '
+                f'data-source="{escape(source)}"><title>{escape(tooltip)}</title></circle>'
+            )
+
     lines.extend(
         [
             (
-                '<text x="508" y="474" text-anchor="middle" '
+                '<text x="508" y="432" text-anchor="middle" '
                 'font-family="sans-serif" font-size="12" fill="#34495E">'
                 "Test fold</text>"
             ),
@@ -469,27 +531,36 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 'font-family="sans-serif" font-size="12" fill="#34495E" '
                 'transform="rotate(-90 22 270)">Cumulative OOS PnL (USDC)</text>'
             ),
+            (
+                '<text x="22" y="538" text-anchor="middle" '
+                'font-family="sans-serif" font-size="12" fill="#34495E" '
+                'transform="rotate(-90 22 538)">Fold OOS ROI</text>'
+            ),
+            (
+                '<text x="90" y="462" font-family="sans-serif" font-size="12" '
+                'font-weight="700" fill="#34495E">Fold ROI normalized by test spend</text>'
+            ),
         ]
     )
     legend_x = 90
     for index, source in enumerate(sorted(series)):
         x = legend_x + index * 150
         lines.append(
-            f'<line x1="{x}" y1="505" x2="{x + 24}" y2="505" '
+            f'<line x1="{x}" y1="635" x2="{x + 24}" y2="635" '
             f'stroke="{source_colors[source]}" stroke-width="3"/>'
         )
         lines.append(
-            f'<text x="{x + 30}" y="509" font-family="sans-serif" font-size="11" '
+            f'<text x="{x + 30}" y="639" font-family="sans-serif" font-size="11" '
             f'fill="#34495E">{escape(source)}</text>'
         )
     cutoff_start = 420
     for index, cutoff in enumerate(run.candidate_cutoffs):
         x = cutoff_start + index * 105
         lines.append(
-            f'<circle cx="{x}" cy="505" r="5" fill="{cutoff_colors[cutoff]}"/>'
+            f'<circle cx="{x}" cy="635" r="5" fill="{cutoff_colors[cutoff]}"/>'
         )
         lines.append(
-            f'<text x="{x + 10}" y="509" font-family="sans-serif" font-size="11" '
+            f'<text x="{x + 10}" y="639" font-family="sans-serif" font-size="11" '
             f'fill="#34495E">cutoff {cutoff}s</text>'
         )
     if has_drawdown_markers:
@@ -501,36 +572,36 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         for role, text, x in marker_legend:
             label, color = DRAWDOWN_MARKERS[role]
             lines.append(
-                f'<circle cx="{x}" cy="529" r="8" fill="#FFFFFF" '
+                f'<circle cx="{x}" cy="660" r="8" fill="#FFFFFF" '
                 f'stroke="{color}" stroke-width="2"/>'
             )
             lines.append(
-                f'<text x="{x}" y="532" text-anchor="middle" '
+                f'<text x="{x}" y="663" text-anchor="middle" '
                 f'font-family="sans-serif" font-size="8" font-weight="700" '
                 f'fill="{color}">{label}</text>'
             )
             lines.append(
-                f'<text x="{x + 12}" y="533" font-family="sans-serif" '
+                f'<text x="{x + 12}" y="664" font-family="sans-serif" '
                 f'font-size="10" fill="#34495E">{text}</text>'
             )
     if has_worst_fold_markers:
         label, color = WORST_FOLD_MARKER
         lines.append(
-            '<circle cx="425" cy="529" r="9" fill="none" '
+            '<circle cx="425" cy="660" r="9" fill="none" '
             f'stroke="{color}" stroke-width="2" stroke-dasharray="3 2"/>'
         )
         lines.append(
-            '<text x="425" y="532" text-anchor="middle" '
+            '<text x="425" y="663" text-anchor="middle" '
             'font-family="sans-serif" font-size="8" font-weight="700" '
             f'fill="{color}">{label}</text>'
         )
         lines.append(
-            '<text x="439" y="533" font-family="sans-serif" '
+            '<text x="439" y="664" font-family="sans-serif" '
             'font-size="10" fill="#34495E">W worst fold ROI</text>'
         )
     lines.append(
-        '<text x="480" y="552" text-anchor="middle" font-family="sans-serif" '
-        'font-size="11" fill="#7B7D7D">Aggregate fold results; no confidence band. '
+        '<text x="480" y="702" text-anchor="middle" font-family="sans-serif" '
+        'font-size="11" fill="#7B7D7D">Observed fold results; no confidence bands. '
         'Exploratory until validated on sufficient real markets.</text>'
     )
     lines.append('</svg>')
