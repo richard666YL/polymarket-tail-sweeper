@@ -45,7 +45,8 @@ DRAWDOWN_MARKERS = {
     "trough": ("T", "#B71C1C"),
     "recovery": ("R", "#6A1B9A"),
 }
-MANIFEST_SCHEMA_VERSION = 23
+WORST_FOLD_MARKER = ("W", "#7D6608")
+MANIFEST_SCHEMA_VERSION = 24
 
 
 def file_sha256(path: Path) -> str:
@@ -362,6 +363,7 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
     }
     summaries = {row.source_kind: row for row in run.summaries}
     has_drawdown_markers = False
+    has_worst_fold_markers = False
     for source in sorted(series):
         points = series[source]
         coordinates = [(left, y_position(0.0))] + [
@@ -387,36 +389,70 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'stroke-width="2"><title>{escape(tooltip)}</title></circle>'
             )
         summary = summaries.get(source)
-        if summary is None or summary.max_drawdown <= 0:
+        if summary is None:
             continue
         cumulative_by_fold = {0: 0.0} | {
             fold_number: cumulative
             for fold_number, cumulative, _, _ in points
         }
-        marker_folds = [
-            ("peak", summary.drawdown_peak_fold),
-            ("trough", summary.drawdown_trough_fold),
-            ("recovery", summary.drawdown_recovery_fold),
-        ]
-        for role, fold_number in marker_folds:
-            if fold_number is None:
-                continue
-            has_drawdown_markers = True
-            label, color = DRAWDOWN_MARKERS[role]
-            cumulative = cumulative_by_fold[fold_number]
-            x = x_position(fold_number)
+        if summary.max_drawdown > 0:
+            marker_folds = [
+                ("peak", summary.drawdown_peak_fold),
+                ("trough", summary.drawdown_trough_fold),
+                ("recovery", summary.drawdown_recovery_fold),
+            ]
+            for role, fold_number in marker_folds:
+                if fold_number is None:
+                    continue
+                has_drawdown_markers = True
+                label, color = DRAWDOWN_MARKERS[role]
+                cumulative = cumulative_by_fold[fold_number]
+                x = x_position(fold_number)
+                y = y_position(cumulative)
+                tooltip = (
+                    f"{source} maximum drawdown {role}: fold {fold_number}, "
+                    f"cumulative PnL {_format_number(cumulative)} USDC"
+                )
+                lines.append(
+                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="9" fill="#FFFFFF" '
+                    f'stroke="{color}" stroke-width="2.5" data-drawdown="{role}">'
+                    f'<title>{escape(tooltip)}</title></circle>'
+                )
+                lines.append(
+                    f'<text x="{x:.1f}" y="{y + 3.5:.1f}" text-anchor="middle" '
+                    f'font-family="sans-serif" font-size="9" font-weight="700" '
+                    f'fill="{color}" pointer-events="none">{label}</text>'
+                )
+
+        worst_fold = summary.worst_fold
+        worst_point = next(
+            (
+                (cumulative, fold_pnl)
+                for fold_number, cumulative, _, fold_pnl in points
+                if fold_number == worst_fold
+            ),
+            None,
+        )
+        if worst_point is not None:
+            has_worst_fold_markers = True
+            cumulative, fold_pnl = worst_point
+            label, color = WORST_FOLD_MARKER
+            x = x_position(worst_fold)
             y = y_position(cumulative)
             tooltip = (
-                f"{source} maximum drawdown {role}: fold {fold_number}, "
-                f"cumulative PnL {_format_number(cumulative)} USDC"
+                f"{source} worst OOS test fold: fold {worst_fold}, fold ROI "
+                f"{summary.worst_fold_roi:.2%}, fold PnL "
+                f"{_format_number(fold_pnl)} USDC, cumulative PnL "
+                f"{_format_number(cumulative)} USDC"
             )
             lines.append(
-                f'<circle cx="{x:.1f}" cy="{y:.1f}" r="9" fill="#FFFFFF" '
-                f'stroke="{color}" stroke-width="2.5" data-drawdown="{role}">'
+                f'<circle cx="{x:.1f}" cy="{y:.1f}" r="13" fill="none" '
+                f'stroke="{color}" stroke-width="2.5" stroke-dasharray="3 2" '
+                'data-worst-fold="true">'
                 f'<title>{escape(tooltip)}</title></circle>'
             )
             lines.append(
-                f'<text x="{x:.1f}" y="{y + 3.5:.1f}" text-anchor="middle" '
+                f'<text x="{x + 11:.1f}" y="{y - 9:.1f}" text-anchor="middle" '
                 f'font-family="sans-serif" font-size="9" font-weight="700" '
                 f'fill="{color}" pointer-events="none">{label}</text>'
             )
@@ -477,6 +513,21 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'<text x="{x + 12}" y="533" font-family="sans-serif" '
                 f'font-size="10" fill="#34495E">{text}</text>'
             )
+    if has_worst_fold_markers:
+        label, color = WORST_FOLD_MARKER
+        lines.append(
+            '<circle cx="425" cy="529" r="9" fill="none" '
+            f'stroke="{color}" stroke-width="2" stroke-dasharray="3 2"/>'
+        )
+        lines.append(
+            '<text x="425" y="532" text-anchor="middle" '
+            'font-family="sans-serif" font-size="8" font-weight="700" '
+            f'fill="{color}">{label}</text>'
+        )
+        lines.append(
+            '<text x="439" y="533" font-family="sans-serif" '
+            'font-size="10" fill="#34495E">W worst fold ROI</text>'
+        )
     lines.append(
         '<text x="480" y="552" text-anchor="middle" font-family="sans-serif" '
         'font-size="11" fill="#7B7D7D">Aggregate fold results; no confidence band. '

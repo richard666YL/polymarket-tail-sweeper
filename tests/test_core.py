@@ -645,7 +645,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.33.0",
+                software_version="0.34.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -655,6 +655,9 @@ class WalkForwardTests(unittest.TestCase):
             self.assertIn('data-drawdown="trough"', chart_text)
             self.assertIn('data-drawdown="recovery"', chart_text)
             self.assertIn("maximum drawdown recovery: fold 4", chart_text)
+            self.assertIn('data-worst-fold="true"', chart_text)
+            self.assertIn("worst OOS test fold: fold 3", chart_text)
+            self.assertIn("fold ROI -40.00%", chart_text)
 
     def test_worst_fold_tie_uses_earliest_oos_fold(self) -> None:
         results = [
@@ -856,7 +859,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.33.0",
+                software_version="0.34.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -866,41 +869,42 @@ class WalkForwardTests(unittest.TestCase):
             self.assertNotIn("<polyline", chart_text)
             self.assertNotIn("<circle", chart_text)
             self.assertNotIn("data-drawdown", chart_text)
+            self.assertNotIn("data-worst-fold", chart_text)
 
     def test_analysis_fingerprint_is_canonical_and_configuration_sensitive(self) -> None:
         first = analysis_fingerprint(
-            software_version="0.33.0",
+            software_version="0.34.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         reordered = analysis_fingerprint(
-            software_version="0.33.0",
+            software_version="0.34.0",
             database_digest="a" * 64,
             parameters={"cutoffs": [10, 60], "seed": 42},
             candidate_cutoffs=(10, 60),
         )
         changed_parameter = analysis_fingerprint(
-            software_version="0.33.0",
+            software_version="0.34.0",
             database_digest="a" * 64,
             parameters={"seed": 43, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_database = analysis_fingerprint(
-            software_version="0.33.0",
+            software_version="0.34.0",
             database_digest="b" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_revision = analysis_fingerprint(
-            software_version="0.33.0",
+            software_version="0.34.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
             code_revision="c" * 40,
         )
         changed_artifact = analysis_fingerprint(
-            software_version="0.33.0",
+            software_version="0.34.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
@@ -932,7 +936,7 @@ class WalkForwardTests(unittest.TestCase):
             manifest_path, folds_path, _ = write_walk_forward_export(
                 run,
                 root / "export",
-                software_version="0.33.0",
+                software_version="0.34.0",
                 database_digest=database_sha256(database),
                 parameters={"cutoffs": [60], "seed": 42},
                 code_revision="e" * 40,
@@ -1024,7 +1028,7 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.33.0",
+                software_version="0.34.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1032,7 +1036,7 @@ class WalkForwardTests(unittest.TestCase):
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.33.0",
+                software_version="0.34.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1042,8 +1046,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 23)
-            self.assertEqual(manifest["software_version"], "0.33.0")
+            self.assertEqual(manifest["schema_version"], 24)
+            self.assertEqual(manifest["software_version"], "0.34.0")
             self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
@@ -1052,7 +1056,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 manifest["analysis_fingerprint"],
                 analysis_fingerprint(
-                    software_version="0.33.0",
+                    software_version="0.34.0",
                     database_digest=digest,
                     parameters=parameters,
                     candidate_cutoffs=(10, 60),
@@ -1190,6 +1194,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertIn('data-drawdown="peak"', chart_text)
             self.assertIn('data-drawdown="trough"', chart_text)
             self.assertNotIn('data-drawdown="recovery"', chart_text)
+            self.assertIn('data-worst-fold="true"', chart_text)
 
     def test_rejects_invalid_walk_forward_windows(self) -> None:
         with self.assertRaises(ValueError):
