@@ -135,6 +135,8 @@ class WalkForwardSummary:
     positive_fold_rate: float
     median_fold_roi: float
     fold_roi_mad: float
+    worst_fold: int
+    worst_fold_roi: float
     roi_ci_low: float
     roi_ci_high: float
     max_drawdown: float
@@ -714,6 +716,7 @@ def run_walk_forward(
         fold_rois = [row.test_roi for row in source_folds]
         positive_folds = sum(roi > 0 for roi in fold_rois)
         median_fold_roi = median(fold_rois)
+        worst_fold = min(source_folds, key=lambda row: (row.test_roi, row.fold))
         source_robustness: list[WalkForwardRobustness] = []
         for block_size in robustness_block_sizes:
             ci_low, ci_high = _bootstrap_roi(
@@ -759,6 +762,8 @@ def run_walk_forward(
                 fold_roi_mad=median(
                     abs(roi - median_fold_roi) for roi in fold_rois
                 ),
+                worst_fold=worst_fold.fold,
+                worst_fold_roi=worst_fold.test_roi,
                 roi_ci_low=primary.roi_ci_low,
                 roi_ci_high=primary.roi_ci_high,
                 max_drawdown=max_drawdown,
@@ -1252,6 +1257,8 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             f"({summary.positive_fold_rate:.1%}), "
             f"median_fold_roi={summary.median_fold_roi:.1%}, "
             f"fold_roi_mad={summary.fold_roi_mad:.1%}, "
+            f"worst_fold={summary.worst_fold} "
+            f"({summary.worst_fold_roi:.1%}), "
             f"max_drawdown={summary.max_drawdown:.2f} "
             f"(peak->trough={drawdown_path}, "
             f"duration={summary.drawdown_duration_folds} folds, "
@@ -1259,10 +1266,10 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             f"selected_cutoffs={{{selection_text}}}."
         )
     lines.append(
-        "Fold consistency note: positive-fold rate, median fold ROI, and median absolute "
-        "deviation (MAD) describe the observed non-overlapping OOS test folds. They are "
-        "not a significance test because folds share rolling training history and may "
-        "remain time-dependent."
+        "Fold consistency note: positive-fold rate, median fold ROI, median absolute "
+        "deviation (MAD), and the worst observed fold describe the non-overlapping OOS "
+        "test folds. They are not a significance test or a forecast because folds share "
+        "rolling training history and may remain time-dependent."
     )
     for stability in run.selection_stability:
         switch_rate = (

@@ -45,7 +45,7 @@ DRAWDOWN_MARKERS = {
     "trough": ("T", "#B71C1C"),
     "recovery": ("R", "#6A1B9A"),
 }
-MANIFEST_SCHEMA_VERSION = 22
+MANIFEST_SCHEMA_VERSION = 23
 
 
 def file_sha256(path: Path) -> str:
