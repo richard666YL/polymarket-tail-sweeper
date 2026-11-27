@@ -12,7 +12,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from .backtest import WalkForwardRun
+from .backtest import WalkForwardFold, WalkForwardRun
 
 FOLD_FIELDS = [
     "source_kind",
@@ -47,7 +47,7 @@ DRAWDOWN_MARKERS = {
     "recovery": ("R", "#6A1B9A"),
 }
 WORST_FOLD_MARKER = ("W", "#7D6608")
-MANIFEST_SCHEMA_VERSION = 28
+MANIFEST_SCHEMA_VERSION = 29
 
 
 def file_sha256(path: Path) -> str:
@@ -243,6 +243,45 @@ def _format_utc_timestamp(epoch_seconds: int) -> str:
     )
 
 
+def _selection_context(fold: WalkForwardFold) -> str:
+    if (
+        fold.runner_up_cutoff is None
+        or fold.runner_up_train_roi is None
+        or fold.selection_margin is None
+    ):
+        return f"training ROI {fold.train_roi:.2%}, runner-up n/a, selection margin n/a"
+    return (
+        f"training ROI {fold.train_roi:.2%}, runner-up cutoff "
+        f"{fold.runner_up_cutoff}s at {fold.runner_up_train_roi:.2%}, selection margin "
+        f"{fold.selection_margin:.2%}"
+    )
+
+
+def _selection_data_attributes(fold: WalkForwardFold) -> str:
+    attributes = [f'data-train-roi="{fold.train_roi:.12g}"']
+    if (
+        fold.runner_up_cutoff is None
+        or fold.runner_up_train_roi is None
+        or fold.selection_margin is None
+    ):
+        attributes.extend(
+            [
+                'data-runner-up-cutoff="n/a"',
+                'data-runner-up-train-roi="n/a"',
+                'data-selection-margin="n/a"',
+            ]
+        )
+    else:
+        attributes.extend(
+            [
+                f'data-runner-up-cutoff="{fold.runner_up_cutoff}"',
+                f'data-runner-up-train-roi="{fold.runner_up_train_roi:.12g}"',
+                f'data-selection-margin="{fold.selection_margin:.12g}"',
+            ]
+        )
+    return " ".join(attributes)
+
+
 def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
     """Render a dependency-free, deterministic SVG of aggregate OOS fold results."""
     folds = sorted(run.folds, key=lambda row: (row.source_kind, row.fold))
@@ -397,12 +436,14 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f"{_format_utc_timestamp(fold_row.test_start_ts)} to "
                 f"{_format_utc_timestamp(fold_row.test_end_ts)}"
             )
+            selection_context = _selection_context(fold_row)
             tooltip = (
                 f"{source} fold {fold_number}: cutoff {cutoff}s, fold PnL "
                 f"{_format_number(fold_pnl)} USDC, fold ROI {fold_roi:.2%}, cumulative "
                 f"{_format_number(cumulative)} USDC, test markets "
                 f"{fold_row.test_markets}, spent "
-                f"{_format_number(fold_row.test_spent)} USDC, test window {test_window}"
+                f"{_format_number(fold_row.test_spent)} USDC, {selection_context}, "
+                f"test window {test_window}"
             )
             lines.append(
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" '
@@ -410,7 +451,8 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'stroke-width="2" data-test-start-ts="{fold_row.test_start_ts}" '
                 f'data-test-end-ts="{fold_row.test_end_ts}" '
                 f'data-test-markets="{fold_row.test_markets}" '
-                f'data-test-spent="{fold_row.test_spent:.12g}">'
+                f'data-test-spent="{fold_row.test_spent:.12g}" '
+                f'{_selection_data_attributes(fold_row)}>'
                 f'<title>{escape(tooltip)}</title></circle>'
             )
         summary = summaries.get(source)
@@ -469,13 +511,15 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f"{_format_utc_timestamp(worst_row.test_start_ts)} to "
                 f"{_format_utc_timestamp(worst_row.test_end_ts)}"
             )
+            selection_context = _selection_context(worst_row)
             tooltip = (
                 f"{source} worst OOS test fold: fold {worst_fold}, fold ROI "
                 f"{summary.worst_fold_roi:.2%}, fold PnL "
                 f"{_format_number(fold_pnl)} USDC, cumulative PnL "
                 f"{_format_number(cumulative)} USDC, test markets "
                 f"{worst_row.test_markets}, spent "
-                f"{_format_number(worst_row.test_spent)} USDC, test window {test_window}"
+                f"{_format_number(worst_row.test_spent)} USDC, {selection_context}, "
+                f"test window {test_window}"
             )
             lines.append(
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="13" fill="none" '
@@ -483,7 +527,8 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'data-worst-fold="true" data-test-start-ts="{worst_row.test_start_ts}" '
                 f'data-test-end-ts="{worst_row.test_end_ts}" '
                 f'data-test-markets="{worst_row.test_markets}" '
-                f'data-test-spent="{worst_row.test_spent:.12g}">'
+                f'data-test-spent="{worst_row.test_spent:.12g}" '
+                f'{_selection_data_attributes(worst_row)}>'
                 f'<title>{escape(tooltip)}</title></circle>'
             )
             lines.append(
@@ -549,11 +594,13 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f"{_format_utc_timestamp(fold_row.test_start_ts)} to "
                 f"{_format_utc_timestamp(fold_row.test_end_ts)}"
             )
+            selection_context = _selection_context(fold_row)
             tooltip = (
                 f"{source} fold {fold_number}: fold ROI {fold_roi:.2%}, fold PnL "
                 f"{_format_number(fold_pnl)} USDC, cutoff {cutoff}s, test markets "
                 f"{fold_row.test_markets}, spent "
-                f"{_format_number(fold_row.test_spent)} USDC, test window {test_window}"
+                f"{_format_number(fold_row.test_spent)} USDC, {selection_context}, "
+                f"test window {test_window}"
             )
             lines.append(
                 f'<line x1="{x:.1f}" y1="{zero_roi_y:.1f}" x2="{x:.1f}" '
@@ -575,7 +622,8 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                     f"{_format_number(benchmark_pnl)} USDC, test markets "
                     f"{fold_row.test_markets}, spent "
                     f"{_format_number(benchmark_spent)} USDC, adaptive - fixed "
-                    f"{roi_delta:.2%}, test window {test_window}"
+                    f"{roi_delta:.2%}, adaptive {selection_context}, test window "
+                    f"{test_window}"
                 )
                 lines.append(
                     f'<line x1="{x:.1f}" y1="{y:.1f}" x2="{benchmark_x:.1f}" '
@@ -603,7 +651,8 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'data-test-start-ts="{fold_row.test_start_ts}" '
                 f'data-test-end-ts="{fold_row.test_end_ts}" '
                 f'data-test-markets="{fold_row.test_markets}" '
-                f'data-test-spent="{fold_row.test_spent:.12g}">'
+                f'data-test-spent="{fold_row.test_spent:.12g}" '
+                f'{_selection_data_attributes(fold_row)}>'
                 f'<title>{escape(tooltip)}</title></circle>'
             )
 
