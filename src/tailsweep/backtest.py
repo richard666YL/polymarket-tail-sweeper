@@ -135,6 +135,8 @@ class WalkForwardSummary:
     positive_fold_rate: float
     median_fold_roi: float
     fold_roi_mad: float
+    selection_margin_roi_pairs: int
+    selection_margin_roi_spearman: float | None
     worst_fold: int
     worst_fold_roi: float
     roi_ci_low: float
@@ -446,6 +448,45 @@ def run_latency_sweep(
     return rows
 
 
+def _average_ranks(values: list[float]) -> list[float]:
+    ordered_indices = sorted(range(len(values)), key=values.__getitem__)
+    ranks = [0.0] * len(values)
+    start = 0
+    while start < len(ordered_indices):
+        end = start + 1
+        value = values[ordered_indices[start]]
+        while end < len(ordered_indices) and values[ordered_indices[end]] == value:
+            end += 1
+        average_rank = (start + 1 + end) / 2
+        for index in ordered_indices[start:end]:
+            ranks[index] = average_rank
+        start = end
+    return ranks
+
+
+def _spearman_correlation(
+    first: list[float], second: list[float]
+) -> float | None:
+    if len(first) != len(second):
+        raise ValueError("Spearman inputs must have equal length")
+    if len(first) < 2:
+        return None
+    first_ranks = _average_ranks(first)
+    second_ranks = _average_ranks(second)
+    first_mean = sum(first_ranks) / len(first_ranks)
+    second_mean = sum(second_ranks) / len(second_ranks)
+    numerator = sum(
+        (first_rank - first_mean) * (second_rank - second_mean)
+        for first_rank, second_rank in zip(first_ranks, second_ranks, strict=True)
+    )
+    first_sum_squares = sum((rank - first_mean) ** 2 for rank in first_ranks)
+    second_sum_squares = sum((rank - second_mean) ** 2 for rank in second_ranks)
+    if first_sum_squares == 0 or second_sum_squares == 0:
+        return None
+    correlation = numerator / math.sqrt(first_sum_squares * second_sum_squares)
+    return max(-1.0, min(1.0, correlation))
+
+
 def run_walk_forward(
     results: list[Result],
     candidate_cutoffs: list[int],
@@ -714,6 +755,15 @@ def run_walk_forward(
         spent = sum(row.spent for row in ordered_rows)
         pnl = sum(row.pnl for row in ordered_rows)
         fold_rois = [row.test_roi for row in source_folds]
+        margin_roi_pairs = [
+            (row.selection_margin, row.test_roi)
+            for row in source_folds
+            if row.selection_margin is not None
+        ]
+        margin_roi_spearman = _spearman_correlation(
+            [margin for margin, _ in margin_roi_pairs],
+            [roi for _, roi in margin_roi_pairs],
+        )
         positive_folds = sum(roi > 0 for roi in fold_rois)
         median_fold_roi = median(fold_rois)
         worst_fold = min(source_folds, key=lambda row: (row.test_roi, row.fold))
@@ -762,6 +812,8 @@ def run_walk_forward(
                 fold_roi_mad=median(
                     abs(roi - median_fold_roi) for roi in fold_rois
                 ),
+                selection_margin_roi_pairs=len(margin_roi_pairs),
+                selection_margin_roi_spearman=margin_roi_spearman,
                 worst_fold=worst_fold.fold,
                 worst_fold_roi=worst_fold.test_roi,
                 roi_ci_low=primary.roi_ci_low,
@@ -1248,6 +1300,11 @@ def format_walk_forward(run: WalkForwardRun) -> str:
                 else "unrecovered"
             )
         )
+        margin_roi_spearman = (
+            "n/a"
+            if summary.selection_margin_roi_spearman is None
+            else f"{summary.selection_margin_roi_spearman:.3f}"
+        )
         lines.append(
             f"OOS summary {summary.source_kind}: folds={summary.folds}, "
             f"markets={summary.test_markets}, pnl={summary.pnl:.2f}, "
@@ -1257,6 +1314,8 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             f"({summary.positive_fold_rate:.1%}), "
             f"median_fold_roi={summary.median_fold_roi:.1%}, "
             f"fold_roi_mad={summary.fold_roi_mad:.1%}, "
+            f"selection_margin_oos_spearman={margin_roi_spearman} "
+            f"(pairs={summary.selection_margin_roi_pairs}), "
             f"worst_fold={summary.worst_fold} "
             f"({summary.worst_fold_roi:.1%}), "
             f"max_drawdown={summary.max_drawdown:.2f} "
@@ -1270,6 +1329,12 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         "deviation (MAD), and the worst observed fold describe the non-overlapping OOS "
         "test folds. They are not a significance test or a forecast because folds share "
         "rolling training history and may remain time-dependent."
+    )
+    lines.append(
+        "Selection-margin correlation note: Spearman rho uses average ranks for ties and "
+        "is n/a with fewer than two pairs or a constant ranked series. It is descriptive, "
+        "not a significance test or evidence that a wider training margin predicts OOS "
+        "performance."
     )
     for stability in run.selection_stability:
         switch_rate = (

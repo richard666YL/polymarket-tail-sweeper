@@ -47,7 +47,7 @@ DRAWDOWN_MARKERS = {
     "recovery": ("R", "#6A1B9A"),
 }
 WORST_FOLD_MARKER = ("W", "#7D6608")
-MANIFEST_SCHEMA_VERSION = 29
+MANIFEST_SCHEMA_VERSION = 30
 
 
 def file_sha256(path: Path) -> str:

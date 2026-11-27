@@ -570,6 +570,37 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(fold.runner_up_cutoff, 60)
         self.assertAlmostEqual(fold.runner_up_train_roi, fold.train_roi)
         self.assertEqual(fold.selection_margin, 0.0)
+        self.assertEqual(run.summaries[0].selection_margin_roi_pairs, 2)
+        self.assertIsNone(run.summaries[0].selection_margin_roi_spearman)
+        self.assertIn(
+            "selection_margin_oos_spearman=n/a (pairs=2)",
+            format_walk_forward(run),
+        )
+
+    def test_selection_margin_spearman_tracks_monotonic_oos_ranks(self) -> None:
+        results: list[Result] = []
+        for index, pnl in enumerate([1, 2, 3, 4, 5, 6]):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, pnl))
+            results.append(self._result(start_ts, 60, 0))
+
+        run = run_walk_forward(
+            results,
+            [10, 60],
+            train_size=2,
+            test_size=1,
+            bootstrap_samples=100,
+            seed=42,
+        )
+
+        summary = run.summaries[0]
+        self.assertEqual(summary.selection_margin_roi_pairs, 4)
+        self.assertAlmostEqual(summary.selection_margin_roi_spearman, 1.0)
+        self.assertIn(
+            "selection_margin_oos_spearman=1.000 (pairs=4)",
+            format_walk_forward(run),
+        )
+        self.assertIn("not a significance test", format_walk_forward(run))
 
     def test_train_size_sensitivity_aligns_out_of_sample_folds(self) -> None:
         results: list[Result] = []
@@ -625,6 +656,8 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(summary.positive_fold_rate, 0.5)
         self.assertAlmostEqual(summary.median_fold_roi, 0.1)
         self.assertAlmostEqual(summary.fold_roi_mad, 0.4)
+        self.assertEqual(summary.selection_margin_roi_pairs, 0)
+        self.assertIsNone(summary.selection_margin_roi_spearman)
         self.assertEqual(summary.worst_fold, 3)
         self.assertAlmostEqual(summary.worst_fold_roi, -0.4)
         self.assertAlmostEqual(summary.max_drawdown, 15.0)
@@ -639,13 +672,17 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIn("positive_folds=2/4 (50.0%)", format_walk_forward(run))
         self.assertIn("median_fold_roi=10.0%", format_walk_forward(run))
         self.assertIn("fold_roi_mad=40.0%", format_walk_forward(run))
+        self.assertIn(
+            "selection_margin_oos_spearman=n/a (pairs=0)",
+            format_walk_forward(run),
+        )
         self.assertIn("worst_fold=3 (-40.0%)", format_walk_forward(run))
         self.assertIn("not a significance test", format_walk_forward(run))
         with TemporaryDirectory() as directory:
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.39.0",
+                software_version="0.40.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -875,7 +912,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.39.0",
+                software_version="0.40.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -897,38 +934,38 @@ class WalkForwardTests(unittest.TestCase):
 
     def test_analysis_fingerprint_is_canonical_and_configuration_sensitive(self) -> None:
         first = analysis_fingerprint(
-            software_version="0.39.0",
+            software_version="0.40.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         reordered = analysis_fingerprint(
-            software_version="0.39.0",
+            software_version="0.40.0",
             database_digest="a" * 64,
             parameters={"cutoffs": [10, 60], "seed": 42},
             candidate_cutoffs=(10, 60),
         )
         changed_parameter = analysis_fingerprint(
-            software_version="0.39.0",
+            software_version="0.40.0",
             database_digest="a" * 64,
             parameters={"seed": 43, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_database = analysis_fingerprint(
-            software_version="0.39.0",
+            software_version="0.40.0",
             database_digest="b" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_revision = analysis_fingerprint(
-            software_version="0.39.0",
+            software_version="0.40.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
             code_revision="c" * 40,
         )
         changed_artifact = analysis_fingerprint(
-            software_version="0.39.0",
+            software_version="0.40.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
@@ -960,7 +997,7 @@ class WalkForwardTests(unittest.TestCase):
             manifest_path, folds_path, _ = write_walk_forward_export(
                 run,
                 root / "export",
-                software_version="0.39.0",
+                software_version="0.40.0",
                 database_digest=database_sha256(database),
                 parameters={"cutoffs": [60], "seed": 42},
                 code_revision="e" * 40,
@@ -1052,7 +1089,7 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.39.0",
+                software_version="0.40.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1060,7 +1097,7 @@ class WalkForwardTests(unittest.TestCase):
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.39.0",
+                software_version="0.40.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1070,8 +1107,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 29)
-            self.assertEqual(manifest["software_version"], "0.39.0")
+            self.assertEqual(manifest["schema_version"], 30)
+            self.assertEqual(manifest["software_version"], "0.40.0")
             self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
@@ -1080,7 +1117,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 manifest["analysis_fingerprint"],
                 analysis_fingerprint(
-                    software_version="0.39.0",
+                    software_version="0.40.0",
                     database_digest=digest,
                     parameters=parameters,
                     candidate_cutoffs=(10, 60),
@@ -1125,6 +1162,12 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(manifest["summaries"][0]["positive_fold_rate"], 0.0)
             self.assertEqual(manifest["summaries"][0]["median_fold_roi"], -0.2)
             self.assertEqual(manifest["summaries"][0]["fold_roi_mad"], 0.0)
+            self.assertEqual(
+                manifest["summaries"][0]["selection_margin_roi_pairs"], 1
+            )
+            self.assertIsNone(
+                manifest["summaries"][0]["selection_margin_roi_spearman"]
+            )
             self.assertEqual(manifest["summaries"][0]["worst_fold"], 1)
             self.assertEqual(manifest["summaries"][0]["worst_fold_roi"], -0.2)
             self.assertEqual(manifest["summaries"][0]["drawdown_peak_fold"], 0)
