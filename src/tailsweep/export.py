@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 from dataclasses import asdict
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,7 @@ DRAWDOWN_MARKERS = {
     "recovery": ("R", "#6A1B9A"),
 }
 WORST_FOLD_MARKER = ("W", "#7D6608")
-MANIFEST_SCHEMA_VERSION = 26
+MANIFEST_SCHEMA_VERSION = 27
 
 
 def file_sha256(path: Path) -> str:
@@ -236,6 +237,12 @@ def _format_number(value: float) -> str:
     return f"{value:.2f}"
 
 
+def _format_utc_timestamp(epoch_seconds: int) -> str:
+    return datetime.fromtimestamp(epoch_seconds, tz=UTC).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
 def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
     """Render a dependency-free, deterministic SVG of aggregate OOS fold results."""
     folds = sorted(run.folds, key=lambda row: (row.source_kind, row.fold))
@@ -385,15 +392,22 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         for fold_number, cumulative, cutoff, fold_pnl, fold_roi in points:
             x = x_position(fold_number)
             y = y_position(cumulative)
+            fold_row = fold_rows[(source, fold_number)]
+            test_window = (
+                f"{_format_utc_timestamp(fold_row.test_start_ts)} to "
+                f"{_format_utc_timestamp(fold_row.test_end_ts)}"
+            )
             tooltip = (
                 f"{source} fold {fold_number}: cutoff {cutoff}s, fold PnL "
                 f"{_format_number(fold_pnl)} USDC, fold ROI {fold_roi:.2%}, cumulative "
-                f"{_format_number(cumulative)} USDC"
+                f"{_format_number(cumulative)} USDC, test window {test_window}"
             )
             lines.append(
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" '
                 f'fill="{cutoff_colors[cutoff]}" stroke="{source_colors[source]}" '
-                f'stroke-width="2"><title>{escape(tooltip)}</title></circle>'
+                f'stroke-width="2" data-test-start-ts="{fold_row.test_start_ts}" '
+                f'data-test-end-ts="{fold_row.test_end_ts}">'
+                f'<title>{escape(tooltip)}</title></circle>'
             )
         summary = summaries.get(source)
         if summary is None:
@@ -446,16 +460,22 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             label, color = WORST_FOLD_MARKER
             x = x_position(worst_fold)
             y = y_position(cumulative)
+            worst_row = fold_rows[(source, worst_fold)]
+            test_window = (
+                f"{_format_utc_timestamp(worst_row.test_start_ts)} to "
+                f"{_format_utc_timestamp(worst_row.test_end_ts)}"
+            )
             tooltip = (
                 f"{source} worst OOS test fold: fold {worst_fold}, fold ROI "
                 f"{summary.worst_fold_roi:.2%}, fold PnL "
                 f"{_format_number(fold_pnl)} USDC, cumulative PnL "
-                f"{_format_number(cumulative)} USDC"
+                f"{_format_number(cumulative)} USDC, test window {test_window}"
             )
             lines.append(
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="13" fill="none" '
                 f'stroke="{color}" stroke-width="2.5" stroke-dasharray="3 2" '
-                'data-worst-fold="true">'
+                f'data-worst-fold="true" data-test-start-ts="{worst_row.test_start_ts}" '
+                f'data-test-end-ts="{worst_row.test_end_ts}">'
                 f'<title>{escape(tooltip)}</title></circle>'
             )
             lines.append(
@@ -516,9 +536,14 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             benchmark_cutoff = fold_row.benchmark_cutoff
             benchmark_pnl = fold_row.benchmark_test_pnl
             benchmark_roi = fold_row.benchmark_test_roi
+            test_window = (
+                f"{_format_utc_timestamp(fold_row.test_start_ts)} to "
+                f"{_format_utc_timestamp(fold_row.test_end_ts)}"
+            )
             tooltip = (
                 f"{source} fold {fold_number}: fold ROI {fold_roi:.2%}, fold PnL "
-                f"{_format_number(fold_pnl)} USDC, cutoff {cutoff}s"
+                f"{_format_number(fold_pnl)} USDC, cutoff {cutoff}s, test window "
+                f"{test_window}"
             )
             lines.append(
                 f'<line x1="{x:.1f}" y1="{zero_roi_y:.1f}" x2="{x:.1f}" '
@@ -537,7 +562,7 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                     f"{source} fold {fold_number} fixed benchmark: cutoff "
                     f"{benchmark_cutoff}s, fold ROI {benchmark_roi:.2%}, fold PnL "
                     f"{_format_number(benchmark_pnl)} USDC, adaptive - fixed "
-                    f"{roi_delta:.2%}"
+                    f"{roi_delta:.2%}, test window {test_window}"
                 )
                 lines.append(
                     f'<line x1="{x:.1f}" y1="{y:.1f}" x2="{benchmark_x:.1f}" '
@@ -550,14 +575,19 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                     'width="8" height="8" fill="#FFFFFF" '
                     f'stroke="{source_colors[source]}" stroke-width="2" '
                     f'data-benchmark-roi="{benchmark_roi:.12g}" '
-                    f'data-roi-delta="{roi_delta:.12g}" data-source="{escape(source)}">'
+                    f'data-roi-delta="{roi_delta:.12g}" data-source="{escape(source)}" '
+                    f'data-test-start-ts="{fold_row.test_start_ts}" '
+                    f'data-test-end-ts="{fold_row.test_end_ts}">'
                     f'<title>{escape(benchmark_tooltip)}</title></rect>'
                 )
             lines.append(
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" '
                 f'fill="{cutoff_colors[cutoff]}" stroke="{source_colors[source]}" '
                 f'stroke-width="2" data-fold-roi="{fold_roi:.12g}" '
-                f'data-source="{escape(source)}"><title>{escape(tooltip)}</title></circle>'
+                f'data-source="{escape(source)}" '
+                f'data-test-start-ts="{fold_row.test_start_ts}" '
+                f'data-test-end-ts="{fold_row.test_end_ts}">'
+                f'<title>{escape(tooltip)}</title></circle>'
             )
 
     lines.extend(
