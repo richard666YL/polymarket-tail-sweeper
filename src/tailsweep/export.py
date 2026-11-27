@@ -47,7 +47,7 @@ DRAWDOWN_MARKERS = {
     "recovery": ("R", "#6A1B9A"),
 }
 WORST_FOLD_MARKER = ("W", "#7D6608")
-MANIFEST_SCHEMA_VERSION = 27
+MANIFEST_SCHEMA_VERSION = 28
 
 
 def file_sha256(path: Path) -> str:
@@ -400,13 +400,17 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             tooltip = (
                 f"{source} fold {fold_number}: cutoff {cutoff}s, fold PnL "
                 f"{_format_number(fold_pnl)} USDC, fold ROI {fold_roi:.2%}, cumulative "
-                f"{_format_number(cumulative)} USDC, test window {test_window}"
+                f"{_format_number(cumulative)} USDC, test markets "
+                f"{fold_row.test_markets}, spent "
+                f"{_format_number(fold_row.test_spent)} USDC, test window {test_window}"
             )
             lines.append(
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" '
                 f'fill="{cutoff_colors[cutoff]}" stroke="{source_colors[source]}" '
                 f'stroke-width="2" data-test-start-ts="{fold_row.test_start_ts}" '
-                f'data-test-end-ts="{fold_row.test_end_ts}">'
+                f'data-test-end-ts="{fold_row.test_end_ts}" '
+                f'data-test-markets="{fold_row.test_markets}" '
+                f'data-test-spent="{fold_row.test_spent:.12g}">'
                 f'<title>{escape(tooltip)}</title></circle>'
             )
         summary = summaries.get(source)
@@ -469,13 +473,17 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f"{source} worst OOS test fold: fold {worst_fold}, fold ROI "
                 f"{summary.worst_fold_roi:.2%}, fold PnL "
                 f"{_format_number(fold_pnl)} USDC, cumulative PnL "
-                f"{_format_number(cumulative)} USDC, test window {test_window}"
+                f"{_format_number(cumulative)} USDC, test markets "
+                f"{worst_row.test_markets}, spent "
+                f"{_format_number(worst_row.test_spent)} USDC, test window {test_window}"
             )
             lines.append(
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="13" fill="none" '
                 f'stroke="{color}" stroke-width="2.5" stroke-dasharray="3 2" '
                 f'data-worst-fold="true" data-test-start-ts="{worst_row.test_start_ts}" '
-                f'data-test-end-ts="{worst_row.test_end_ts}">'
+                f'data-test-end-ts="{worst_row.test_end_ts}" '
+                f'data-test-markets="{worst_row.test_markets}" '
+                f'data-test-spent="{worst_row.test_spent:.12g}">'
                 f'<title>{escape(tooltip)}</title></circle>'
             )
             lines.append(
@@ -534,6 +542,7 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             y = roi_y_position(fold_roi)
             fold_row = fold_rows[(source, fold_number)]
             benchmark_cutoff = fold_row.benchmark_cutoff
+            benchmark_spent = fold_row.benchmark_test_spent
             benchmark_pnl = fold_row.benchmark_test_pnl
             benchmark_roi = fold_row.benchmark_test_roi
             test_window = (
@@ -542,8 +551,9 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             )
             tooltip = (
                 f"{source} fold {fold_number}: fold ROI {fold_roi:.2%}, fold PnL "
-                f"{_format_number(fold_pnl)} USDC, cutoff {cutoff}s, test window "
-                f"{test_window}"
+                f"{_format_number(fold_pnl)} USDC, cutoff {cutoff}s, test markets "
+                f"{fold_row.test_markets}, spent "
+                f"{_format_number(fold_row.test_spent)} USDC, test window {test_window}"
             )
             lines.append(
                 f'<line x1="{x:.1f}" y1="{zero_roi_y:.1f}" x2="{x:.1f}" '
@@ -551,6 +561,7 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             )
             if (
                 benchmark_cutoff is not None
+                and benchmark_spent is not None
                 and benchmark_pnl is not None
                 and benchmark_roi is not None
             ):
@@ -561,7 +572,9 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 benchmark_tooltip = (
                     f"{source} fold {fold_number} fixed benchmark: cutoff "
                     f"{benchmark_cutoff}s, fold ROI {benchmark_roi:.2%}, fold PnL "
-                    f"{_format_number(benchmark_pnl)} USDC, adaptive - fixed "
+                    f"{_format_number(benchmark_pnl)} USDC, test markets "
+                    f"{fold_row.test_markets}, spent "
+                    f"{_format_number(benchmark_spent)} USDC, adaptive - fixed "
                     f"{roi_delta:.2%}, test window {test_window}"
                 )
                 lines.append(
@@ -577,7 +590,9 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                     f'data-benchmark-roi="{benchmark_roi:.12g}" '
                     f'data-roi-delta="{roi_delta:.12g}" data-source="{escape(source)}" '
                     f'data-test-start-ts="{fold_row.test_start_ts}" '
-                    f'data-test-end-ts="{fold_row.test_end_ts}">'
+                    f'data-test-end-ts="{fold_row.test_end_ts}" '
+                    f'data-test-markets="{fold_row.test_markets}" '
+                    f'data-test-spent="{benchmark_spent:.12g}">'
                     f'<title>{escape(benchmark_tooltip)}</title></rect>'
                 )
             lines.append(
@@ -586,7 +601,9 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'stroke-width="2" data-fold-roi="{fold_roi:.12g}" '
                 f'data-source="{escape(source)}" '
                 f'data-test-start-ts="{fold_row.test_start_ts}" '
-                f'data-test-end-ts="{fold_row.test_end_ts}">'
+                f'data-test-end-ts="{fold_row.test_end_ts}" '
+                f'data-test-markets="{fold_row.test_markets}" '
+                f'data-test-spent="{fold_row.test_spent:.12g}">'
                 f'<title>{escape(tooltip)}</title></circle>'
             )
 
