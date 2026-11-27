@@ -46,7 +46,7 @@ DRAWDOWN_MARKERS = {
     "recovery": ("R", "#6A1B9A"),
 }
 WORST_FOLD_MARKER = ("W", "#7D6608")
-MANIFEST_SCHEMA_VERSION = 25
+MANIFEST_SCHEMA_VERSION = 26
 
 
 def file_sha256(path: Path) -> str:
@@ -242,8 +242,8 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
     title = "Paper-trading walk-forward: OOS path and fold ROI"
     description = (
         "Top: cumulative non-overlapping test-fold PnL. Bottom: each fold ROI, "
-        "normalized by test spend. Marker color shows the cutoff selected using the "
-        "preceding training window."
+        "normalized by test spend; hollow squares show a fixed benchmark when configured. "
+        "Marker color shows the cutoff selected using the preceding training window."
     )
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -289,6 +289,7 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         return
 
     series: dict[str, list[tuple[int, float, int, float, float]]] = {}
+    fold_rows = {(fold.source_kind, fold.fold): fold for fold in folds}
     cumulative_by_source: dict[str, float] = {}
     for fold in folds:
         cumulative = cumulative_by_source.get(fold.source_kind, 0.0) + fold.test_pnl
@@ -464,9 +465,15 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             )
 
     roi_top, roi_bottom = 475.0, 600.0
-    roi_values = [0.0] + [
-        point[4] for points in series.values() for point in points
-    ]
+    roi_values = (
+        [0.0]
+        + [point[4] for points in series.values() for point in points]
+        + [
+            fold.benchmark_test_roi
+            for fold in folds
+            if fold.benchmark_test_roi is not None
+        ]
+    )
     roi_min, roi_max = min(roi_values), max(roi_values)
     if roi_min == roi_max:
         roi_padding = max(0.01, abs(roi_min) * 0.1)
@@ -499,11 +506,16 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         )
     source_names = sorted(series)
     zero_roi_y = roi_y_position(0.0)
+    has_benchmark_markers = False
     for source_index, source in enumerate(source_names):
         offset = (source_index - (len(source_names) - 1) / 2) * 8
         for fold_number, _, cutoff, fold_pnl, fold_roi in series[source]:
             x = x_position(fold_number) + offset
             y = roi_y_position(fold_roi)
+            fold_row = fold_rows[(source, fold_number)]
+            benchmark_cutoff = fold_row.benchmark_cutoff
+            benchmark_pnl = fold_row.benchmark_test_pnl
+            benchmark_roi = fold_row.benchmark_test_roi
             tooltip = (
                 f"{source} fold {fold_number}: fold ROI {fold_roi:.2%}, fold PnL "
                 f"{_format_number(fold_pnl)} USDC, cutoff {cutoff}s"
@@ -512,6 +524,35 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'<line x1="{x:.1f}" y1="{zero_roi_y:.1f}" x2="{x:.1f}" '
                 f'y2="{y:.1f}" stroke="{source_colors[source]}" stroke-width="1.5"/>'
             )
+            if (
+                benchmark_cutoff is not None
+                and benchmark_pnl is not None
+                and benchmark_roi is not None
+            ):
+                has_benchmark_markers = True
+                benchmark_x = x + 8
+                benchmark_y = roi_y_position(benchmark_roi)
+                roi_delta = fold_roi - benchmark_roi
+                benchmark_tooltip = (
+                    f"{source} fold {fold_number} fixed benchmark: cutoff "
+                    f"{benchmark_cutoff}s, fold ROI {benchmark_roi:.2%}, fold PnL "
+                    f"{_format_number(benchmark_pnl)} USDC, adaptive - fixed "
+                    f"{roi_delta:.2%}"
+                )
+                lines.append(
+                    f'<line x1="{x:.1f}" y1="{y:.1f}" x2="{benchmark_x:.1f}" '
+                    f'y2="{benchmark_y:.1f}" stroke="{source_colors[source]}" '
+                    'stroke-width="1.5" stroke-dasharray="2 2" '
+                    f'data-roi-pair="true"><title>{escape(benchmark_tooltip)}</title></line>'
+                )
+                lines.append(
+                    f'<rect x="{benchmark_x - 4:.1f}" y="{benchmark_y - 4:.1f}" '
+                    'width="8" height="8" fill="#FFFFFF" '
+                    f'stroke="{source_colors[source]}" stroke-width="2" '
+                    f'data-benchmark-roi="{benchmark_roi:.12g}" '
+                    f'data-roi-delta="{roi_delta:.12g}" data-source="{escape(source)}">'
+                    f'<title>{escape(benchmark_tooltip)}</title></rect>'
+                )
             lines.append(
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" '
                 f'fill="{cutoff_colors[cutoff]}" stroke="{source_colors[source]}" '
@@ -598,6 +639,15 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         lines.append(
             '<text x="439" y="664" font-family="sans-serif" '
             'font-size="10" fill="#34495E">W worst fold ROI</text>'
+        )
+    if has_benchmark_markers:
+        lines.append(
+            '<rect x="650" y="655" width="10" height="10" fill="#FFFFFF" '
+            'stroke="#34495E" stroke-width="2"/>'
+        )
+        lines.append(
+            '<text x="666" y="664" font-family="sans-serif" font-size="10" '
+            'fill="#34495E">fixed benchmark</text>'
         )
     lines.append(
         '<text x="480" y="702" text-anchor="middle" font-family="sans-serif" '
