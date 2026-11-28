@@ -574,13 +574,20 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIsNone(run.summaries[0].selection_margin_roi_spearman)
         self.assertEqual(run.summaries[0].selection_margin_roi_loo_valid, 0)
         self.assertIsNone(run.summaries[0].selection_margin_roi_loo_min)
+        self.assertIsNone(
+            run.summaries[0].selection_margin_roi_loo_min_omitted_fold
+        )
         self.assertIsNone(run.summaries[0].selection_margin_roi_loo_max)
+        self.assertIsNone(
+            run.summaries[0].selection_margin_roi_loo_max_omitted_fold
+        )
         self.assertIn(
             "selection_margin_oos_spearman=n/a (pairs=2)",
             format_walk_forward(run),
         )
         self.assertIn(
-            "selection_margin_loo_range=n/a (valid=0/2)",
+            "selection_margin_loo_range=n/a "
+            "(valid=0/2, omitted_folds=n/a)",
             format_walk_forward(run),
         )
 
@@ -605,13 +612,16 @@ class WalkForwardTests(unittest.TestCase):
         self.assertAlmostEqual(summary.selection_margin_roi_spearman, 1.0)
         self.assertEqual(summary.selection_margin_roi_loo_valid, 4)
         self.assertAlmostEqual(summary.selection_margin_roi_loo_min, 1.0)
+        self.assertEqual(summary.selection_margin_roi_loo_min_omitted_fold, 1)
         self.assertAlmostEqual(summary.selection_margin_roi_loo_max, 1.0)
+        self.assertEqual(summary.selection_margin_roi_loo_max_omitted_fold, 1)
         self.assertIn(
             "selection_margin_oos_spearman=1.000 (pairs=4)",
             format_walk_forward(run),
         )
         self.assertIn(
-            "selection_margin_loo_range=[1.000, 1.000] (valid=4/4)",
+            "selection_margin_loo_range=[1.000, 1.000] "
+            "(valid=4/4, omitted_folds=min:F1,max:F1)",
             format_walk_forward(run),
         )
         self.assertIn("not a confidence interval", format_walk_forward(run))
@@ -620,7 +630,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.42.0",
+                software_version="0.43.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [10, 60]},
             )
@@ -632,12 +642,44 @@ class WalkForwardTests(unittest.TestCase):
             self.assertIn('data-selection-margin="0.06"', chart_text)
             self.assertIn('data-fold-roi="0.12"', chart_text)
             self.assertIn("official rho=1.000 (n=4)", chart_text)
-            self.assertIn("LOO=[1.000,1.000] (4/4)", chart_text)
+            self.assertIn(
+                "LOO=[1.000,1.000] (4/4; min/max omit=F1/F1)",
+                chart_text,
+            )
             self.assertIn("F1</text>", chart_text)
             self.assertIn(
                 "selection margin 6.00%, next-fold OOS ROI 12.00%",
                 chart_text,
             )
+
+    def test_selection_margin_loo_extrema_trace_omitted_folds(self) -> None:
+        results: list[Result] = []
+        for index, pnl in enumerate([1, 2, 3, 5, 6, 4]):
+            start_ts = 1_000 + index * 300
+            results.append(self._result(start_ts, 10, pnl))
+            results.append(self._result(start_ts, 60, 0))
+
+        run = run_walk_forward(
+            results,
+            [10, 60],
+            train_size=2,
+            test_size=1,
+            bootstrap_samples=100,
+            seed=42,
+        )
+
+        summary = run.summaries[0]
+        self.assertAlmostEqual(summary.selection_margin_roi_spearman, 0.4)
+        self.assertEqual(summary.selection_margin_roi_loo_valid, 4)
+        self.assertAlmostEqual(summary.selection_margin_roi_loo_min, -0.5)
+        self.assertEqual(summary.selection_margin_roi_loo_min_omitted_fold, 1)
+        self.assertAlmostEqual(summary.selection_margin_roi_loo_max, 1.0)
+        self.assertEqual(summary.selection_margin_roi_loo_max_omitted_fold, 4)
+        self.assertIn(
+            "selection_margin_loo_range=[-0.500, 1.000] "
+            "(valid=4/4, omitted_folds=min:F1,max:F4)",
+            format_walk_forward(run),
+        )
 
     def test_train_size_sensitivity_aligns_out_of_sample_folds(self) -> None:
         results: list[Result] = []
@@ -697,7 +739,9 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIsNone(summary.selection_margin_roi_spearman)
         self.assertEqual(summary.selection_margin_roi_loo_valid, 0)
         self.assertIsNone(summary.selection_margin_roi_loo_min)
+        self.assertIsNone(summary.selection_margin_roi_loo_min_omitted_fold)
         self.assertIsNone(summary.selection_margin_roi_loo_max)
+        self.assertIsNone(summary.selection_margin_roi_loo_max_omitted_fold)
         self.assertEqual(summary.worst_fold, 3)
         self.assertAlmostEqual(summary.worst_fold_roi, -0.4)
         self.assertAlmostEqual(summary.max_drawdown, 15.0)
@@ -722,7 +766,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.42.0",
+                software_version="0.43.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -754,7 +798,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertIn("No paired selection margins available", chart_text)
             self.assertNotIn('data-margin-roi-pair="true"', chart_text)
             self.assertIn("official rho=n/a (n=0)", chart_text)
-            self.assertIn("LOO=n/a (0/0)", chart_text)
+            self.assertIn("LOO=n/a (0/0; min/max omit=n/a)", chart_text)
 
     def test_worst_fold_tie_uses_earliest_oos_fold(self) -> None:
         results = [
@@ -956,7 +1000,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.42.0",
+                software_version="0.43.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -978,38 +1022,38 @@ class WalkForwardTests(unittest.TestCase):
 
     def test_analysis_fingerprint_is_canonical_and_configuration_sensitive(self) -> None:
         first = analysis_fingerprint(
-            software_version="0.42.0",
+            software_version="0.43.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         reordered = analysis_fingerprint(
-            software_version="0.42.0",
+            software_version="0.43.0",
             database_digest="a" * 64,
             parameters={"cutoffs": [10, 60], "seed": 42},
             candidate_cutoffs=(10, 60),
         )
         changed_parameter = analysis_fingerprint(
-            software_version="0.42.0",
+            software_version="0.43.0",
             database_digest="a" * 64,
             parameters={"seed": 43, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_database = analysis_fingerprint(
-            software_version="0.42.0",
+            software_version="0.43.0",
             database_digest="b" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_revision = analysis_fingerprint(
-            software_version="0.42.0",
+            software_version="0.43.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
             code_revision="c" * 40,
         )
         changed_artifact = analysis_fingerprint(
-            software_version="0.42.0",
+            software_version="0.43.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
@@ -1041,7 +1085,7 @@ class WalkForwardTests(unittest.TestCase):
             manifest_path, folds_path, _ = write_walk_forward_export(
                 run,
                 root / "export",
-                software_version="0.42.0",
+                software_version="0.43.0",
                 database_digest=database_sha256(database),
                 parameters={"cutoffs": [60], "seed": 42},
                 code_revision="e" * 40,
@@ -1133,7 +1177,7 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.42.0",
+                software_version="0.43.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1141,7 +1185,7 @@ class WalkForwardTests(unittest.TestCase):
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.42.0",
+                software_version="0.43.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1151,8 +1195,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 31)
-            self.assertEqual(manifest["software_version"], "0.42.0")
+            self.assertEqual(manifest["schema_version"], 32)
+            self.assertEqual(manifest["software_version"], "0.43.0")
             self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
@@ -1161,7 +1205,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 manifest["analysis_fingerprint"],
                 analysis_fingerprint(
-                    software_version="0.42.0",
+                    software_version="0.43.0",
                     database_digest=digest,
                     parameters=parameters,
                     candidate_cutoffs=(10, 60),
@@ -1219,7 +1263,17 @@ class WalkForwardTests(unittest.TestCase):
                 manifest["summaries"][0]["selection_margin_roi_loo_min"]
             )
             self.assertIsNone(
+                manifest["summaries"][0][
+                    "selection_margin_roi_loo_min_omitted_fold"
+                ]
+            )
+            self.assertIsNone(
                 manifest["summaries"][0]["selection_margin_roi_loo_max"]
+            )
+            self.assertIsNone(
+                manifest["summaries"][0][
+                    "selection_margin_roi_loo_max_omitted_fold"
+                ]
             )
             self.assertEqual(manifest["summaries"][0]["worst_fold"], 1)
             self.assertEqual(manifest["summaries"][0]["worst_fold_roi"], -0.2)

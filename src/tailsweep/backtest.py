@@ -139,7 +139,9 @@ class WalkForwardSummary:
     selection_margin_roi_spearman: float | None
     selection_margin_roi_loo_valid: int
     selection_margin_roi_loo_min: float | None
+    selection_margin_roi_loo_min_omitted_fold: int | None
     selection_margin_roi_loo_max: float | None
+    selection_margin_roi_loo_max_omitted_fold: int | None
     worst_fold: int
     worst_fold_roi: float
     roi_ci_low: float
@@ -492,17 +494,17 @@ def _spearman_correlation(
 
 def _leave_one_out_spearman(
     first: list[float], second: list[float]
-) -> list[float]:
+) -> list[tuple[int, float]]:
     if len(first) != len(second):
         raise ValueError("Spearman inputs must have equal length")
-    correlations: list[float] = []
+    correlations: list[tuple[int, float]] = []
     for omitted in range(len(first)):
         correlation = _spearman_correlation(
             first[:omitted] + first[omitted + 1 :],
             second[:omitted] + second[omitted + 1 :],
         )
         if correlation is not None:
-            correlations.append(correlation)
+            correlations.append((omitted, correlation))
     return correlations
 
 
@@ -775,17 +777,30 @@ def run_walk_forward(
         pnl = sum(row.pnl for row in ordered_rows)
         fold_rois = [row.test_roi for row in source_folds]
         margin_roi_pairs = [
-            (row.selection_margin, row.test_roi)
+            (row.fold, row.selection_margin, row.test_roi)
             for row in source_folds
             if row.selection_margin is not None
         ]
         margin_roi_spearman = _spearman_correlation(
-            [margin for margin, _ in margin_roi_pairs],
-            [roi for _, roi in margin_roi_pairs],
+            [margin for _, margin, _ in margin_roi_pairs],
+            [roi for _, _, roi in margin_roi_pairs],
         )
-        margin_roi_loo = _leave_one_out_spearman(
-            [margin for margin, _ in margin_roi_pairs],
-            [roi for _, roi in margin_roi_pairs],
+        margin_roi_loo = [
+            (margin_roi_pairs[omitted][0], correlation)
+            for omitted, correlation in _leave_one_out_spearman(
+                [margin for _, margin, _ in margin_roi_pairs],
+                [roi for _, _, roi in margin_roi_pairs],
+            )
+        ]
+        margin_roi_loo_min = (
+            min(margin_roi_loo, key=lambda row: (row[1], row[0]))
+            if margin_roi_loo
+            else None
+        )
+        margin_roi_loo_max = (
+            min(margin_roi_loo, key=lambda row: (-row[1], row[0]))
+            if margin_roi_loo
+            else None
         )
         positive_folds = sum(roi > 0 for roi in fold_rois)
         median_fold_roi = median(fold_rois)
@@ -839,10 +854,16 @@ def run_walk_forward(
                 selection_margin_roi_spearman=margin_roi_spearman,
                 selection_margin_roi_loo_valid=len(margin_roi_loo),
                 selection_margin_roi_loo_min=(
-                    min(margin_roi_loo) if margin_roi_loo else None
+                    margin_roi_loo_min[1] if margin_roi_loo_min is not None else None
+                ),
+                selection_margin_roi_loo_min_omitted_fold=(
+                    margin_roi_loo_min[0] if margin_roi_loo_min is not None else None
                 ),
                 selection_margin_roi_loo_max=(
-                    max(margin_roi_loo) if margin_roi_loo else None
+                    margin_roi_loo_max[1] if margin_roi_loo_max is not None else None
+                ),
+                selection_margin_roi_loo_max_omitted_fold=(
+                    margin_roi_loo_max[0] if margin_roi_loo_max is not None else None
                 ),
                 worst_fold=worst_fold.fold,
                 worst_fold_roi=worst_fold.test_roi,
@@ -1344,6 +1365,15 @@ def format_walk_forward(run: WalkForwardRun) -> str:
                 f"{summary.selection_margin_roi_loo_max:.3f}]"
             )
         )
+        margin_roi_loo_omitted_folds = (
+            "n/a"
+            if summary.selection_margin_roi_loo_min_omitted_fold is None
+            or summary.selection_margin_roi_loo_max_omitted_fold is None
+            else (
+                f"min:F{summary.selection_margin_roi_loo_min_omitted_fold},"
+                f"max:F{summary.selection_margin_roi_loo_max_omitted_fold}"
+            )
+        )
         lines.append(
             f"OOS summary {summary.source_kind}: folds={summary.folds}, "
             f"markets={summary.test_markets}, pnl={summary.pnl:.2f}, "
@@ -1357,7 +1387,8 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             f"(pairs={summary.selection_margin_roi_pairs}), "
             f"selection_margin_loo_range={margin_roi_loo_range} "
             f"(valid={summary.selection_margin_roi_loo_valid}/"
-            f"{summary.selection_margin_roi_pairs}), "
+            f"{summary.selection_margin_roi_pairs}, "
+            f"omitted_folds={margin_roi_loo_omitted_folds}), "
             f"worst_fold={summary.worst_fold} "
             f"({summary.worst_fold_roi:.1%}), "
             f"max_drawdown={summary.max_drawdown:.2f} "
@@ -1382,7 +1413,9 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         "Selection-margin leave-one-fold-out note: each paired fold is omitted once and "
         "Spearman rho is recomputed on the remainder; invalid re-estimates have fewer than "
         "two pairs or a constant ranked series. The reported min/max range is an influence "
-        "diagnostic, not a confidence interval or an independent validation sample."
+        "diagnostic; its omitted fold IDs identify the observations producing each extreme, "
+        "with the earliest fold used for exact ties. It is not a confidence interval or an "
+        "independent validation sample."
     )
     for stability in run.selection_stability:
         switch_rate = (

@@ -47,7 +47,7 @@ DRAWDOWN_MARKERS = {
     "recovery": ("R", "#6A1B9A"),
 }
 WORST_FOLD_MARKER = ("W", "#7D6608")
-MANIFEST_SCHEMA_VERSION = 31
+MANIFEST_SCHEMA_VERSION = 32
 
 
 def file_sha256(path: Path) -> str:
@@ -801,11 +801,21 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f"{summary.selection_margin_roi_loo_max:.3f}]"
             )
         )
+        loo_omitted_folds = (
+            "n/a"
+            if summary.selection_margin_roi_loo_min_omitted_fold is None
+            or summary.selection_margin_roi_loo_max_omitted_fold is None
+            else (
+                f"F{summary.selection_margin_roi_loo_min_omitted_fold}/"
+                f"F{summary.selection_margin_roi_loo_max_omitted_fold}"
+            )
+        )
         margin_summary_parts.append(
             f"{source} rho={rho} (n={summary.selection_margin_roi_pairs}), "
             f"LOO={loo_range} "
             f"({summary.selection_margin_roi_loo_valid}/"
-            f"{summary.selection_margin_roi_pairs})"
+            f"{summary.selection_margin_roi_pairs}; "
+            f"min/max omit={loo_omitted_folds})"
         )
     if margin_summary_parts:
         lines.append(
