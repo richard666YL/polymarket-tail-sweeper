@@ -47,6 +47,10 @@ DRAWDOWN_MARKERS = {
     "recovery": ("R", "#6A1B9A"),
 }
 WORST_FOLD_MARKER = ("W", "#7D6608")
+LOO_INFLUENCE_MARKERS = {
+    "min": ("#B71C1C", "4 2", 9),
+    "max": ("#1B5E20", "1 2", 12),
+}
 MANIFEST_SCHEMA_VERSION = 32
 
 
@@ -658,6 +662,7 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             )
 
     margin_pairs = [fold for fold in folds if fold.selection_margin is not None]
+    has_loo_influence_markers = False
     margin_top, margin_bottom = 665.0, 800.0
     margin_height = margin_bottom - margin_top
     lines.append(
@@ -732,6 +737,7 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             source_pairs = [
                 fold for fold in margin_pairs if fold.source_kind == source
             ]
+            source_summary = summaries.get(source)
             offset = (source_index - (len(source_names) - 1) / 2) * 5
             for fold in source_pairs:
                 selection_margin = fold.selection_margin
@@ -764,6 +770,45 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                     f'data-test-spent="{fold.test_spent:.12g}">'
                     f'<title>{escape(tooltip)}</title></circle>'
                 )
+                influence_markers: list[tuple[str, float]] = []
+                if source_summary is not None:
+                    if (
+                        fold.fold
+                        == source_summary.selection_margin_roi_loo_min_omitted_fold
+                        and source_summary.selection_margin_roi_loo_min is not None
+                    ):
+                        influence_markers.append(
+                            ("min", source_summary.selection_margin_roi_loo_min)
+                        )
+                    if (
+                        fold.fold
+                        == source_summary.selection_margin_roi_loo_max_omitted_fold
+                        and source_summary.selection_margin_roi_loo_max is not None
+                    ):
+                        influence_markers.append(
+                            ("max", source_summary.selection_margin_roi_loo_max)
+                        )
+                for role, loo_rho in influence_markers:
+                    has_loo_influence_markers = True
+                    color, dash_pattern, radius = LOO_INFLUENCE_MARKERS[role]
+                    influence_tooltip = (
+                        f"Omitting {source} fold {fold.fold} gives {role} "
+                        f"leave-one-fold-out Spearman rho {loo_rho:.3f}; test markets "
+                        f"{fold.test_markets}, spent {_format_number(fold.test_spent)} "
+                        f"USDC, test window {test_window}"
+                    )
+                    lines.append(
+                        f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" '
+                        f'fill="none" stroke="{color}" stroke-width="2" '
+                        f'stroke-dasharray="{dash_pattern}" '
+                        f'data-loo-influence="{role}" data-loo-rho="{loo_rho:.12g}" '
+                        f'data-fold="{fold.fold}" data-source="{escape(source)}" '
+                        f'data-test-start-ts="{fold.test_start_ts}" '
+                        f'data-test-end-ts="{fold.test_end_ts}" '
+                        f'data-test-markets="{fold.test_markets}" '
+                        f'data-test-spent="{fold.test_spent:.12g}">'
+                        f'<title>{escape(influence_tooltip)}</title></circle>'
+                    )
                 lines.append(
                     f'<text x="{x + 8:.1f}" y="{y - 7:.1f}" '
                     'font-family="sans-serif" font-size="9" font-weight="700" '
@@ -922,6 +967,25 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         lines.append(
             '<text x="666" y="889" font-family="sans-serif" font-size="10" '
             'fill="#34495E">fixed benchmark</text>'
+        )
+    if has_loo_influence_markers:
+        min_color, min_dash, _ = LOO_INFLUENCE_MARKERS["min"]
+        max_color, max_dash, _ = LOO_INFLUENCE_MARKERS["max"]
+        lines.append(
+            '<circle cx="775" cy="885" r="7" fill="none" '
+            f'stroke="{min_color}" stroke-width="2" stroke-dasharray="{min_dash}"/>'
+        )
+        lines.append(
+            '<text x="787" y="889" font-family="sans-serif" font-size="10" '
+            'fill="#34495E">LOO min omit</text>'
+        )
+        lines.append(
+            '<circle cx="868" cy="885" r="8" fill="none" '
+            f'stroke="{max_color}" stroke-width="2" stroke-dasharray="{max_dash}"/>'
+        )
+        lines.append(
+            '<text x="881" y="889" font-family="sans-serif" font-size="10" '
+            'fill="#34495E">LOO max omit</text>'
         )
     lines.append(
         '<text x="480" y="925" text-anchor="middle" font-family="sans-serif" '

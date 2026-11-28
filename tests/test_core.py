@@ -630,7 +630,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.43.0",
+                software_version="0.44.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [10, 60]},
             )
@@ -646,6 +646,20 @@ class WalkForwardTests(unittest.TestCase):
                 "LOO=[1.000,1.000] (4/4; min/max omit=F1/F1)",
                 chart_text,
             )
+            self.assertIn(
+                'r="9" fill="none" stroke="#B71C1C" stroke-width="2" '
+                'stroke-dasharray="4 2" data-loo-influence="min" '
+                'data-loo-rho="1" data-fold="1"',
+                chart_text,
+            )
+            self.assertIn(
+                'r="12" fill="none" stroke="#1B5E20" stroke-width="2" '
+                'stroke-dasharray="1 2" data-loo-influence="max" '
+                'data-loo-rho="1" data-fold="1"',
+                chart_text,
+            )
+            self.assertIn("LOO min omit", chart_text)
+            self.assertIn("LOO max omit", chart_text)
             self.assertIn("F1</text>", chart_text)
             self.assertIn(
                 "selection margin 6.00%, next-fold OOS ROI 12.00%",
@@ -680,6 +694,34 @@ class WalkForwardTests(unittest.TestCase):
             "(valid=4/4, omitted_folds=min:F1,max:F4)",
             format_walk_forward(run),
         )
+        with TemporaryDirectory() as directory:
+            _, _, chart = write_walk_forward_export(
+                run,
+                Path(directory),
+                software_version="0.44.0",
+                database_digest="0" * 64,
+                parameters={"cutoffs": [10, 60]},
+            )
+            chart_text = chart.read_text(encoding="utf-8")
+            ET.fromstring(chart_text)
+            self.assertIn(
+                'data-loo-influence="min" data-loo-rho="-0.5" data-fold="1"',
+                chart_text,
+            )
+            self.assertIn(
+                'data-loo-influence="max" data-loo-rho="1" data-fold="4"',
+                chart_text,
+            )
+            self.assertIn(
+                "Omitting official fold 1 gives min leave-one-fold-out "
+                "Spearman rho -0.500",
+                chart_text,
+            )
+            self.assertIn(
+                "Omitting official fold 4 gives max leave-one-fold-out "
+                "Spearman rho 1.000",
+                chart_text,
+            )
 
     def test_train_size_sensitivity_aligns_out_of_sample_folds(self) -> None:
         results: list[Result] = []
@@ -766,7 +808,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.43.0",
+                software_version="0.44.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -799,6 +841,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertNotIn('data-margin-roi-pair="true"', chart_text)
             self.assertIn("official rho=n/a (n=0)", chart_text)
             self.assertIn("LOO=n/a (0/0; min/max omit=n/a)", chart_text)
+            self.assertNotIn("data-loo-influence", chart_text)
 
     def test_worst_fold_tie_uses_earliest_oos_fold(self) -> None:
         results = [
@@ -1000,7 +1043,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.43.0",
+                software_version="0.44.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -1022,38 +1065,38 @@ class WalkForwardTests(unittest.TestCase):
 
     def test_analysis_fingerprint_is_canonical_and_configuration_sensitive(self) -> None:
         first = analysis_fingerprint(
-            software_version="0.43.0",
+            software_version="0.44.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         reordered = analysis_fingerprint(
-            software_version="0.43.0",
+            software_version="0.44.0",
             database_digest="a" * 64,
             parameters={"cutoffs": [10, 60], "seed": 42},
             candidate_cutoffs=(10, 60),
         )
         changed_parameter = analysis_fingerprint(
-            software_version="0.43.0",
+            software_version="0.44.0",
             database_digest="a" * 64,
             parameters={"seed": 43, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_database = analysis_fingerprint(
-            software_version="0.43.0",
+            software_version="0.44.0",
             database_digest="b" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_revision = analysis_fingerprint(
-            software_version="0.43.0",
+            software_version="0.44.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
             code_revision="c" * 40,
         )
         changed_artifact = analysis_fingerprint(
-            software_version="0.43.0",
+            software_version="0.44.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
@@ -1085,7 +1128,7 @@ class WalkForwardTests(unittest.TestCase):
             manifest_path, folds_path, _ = write_walk_forward_export(
                 run,
                 root / "export",
-                software_version="0.43.0",
+                software_version="0.44.0",
                 database_digest=database_sha256(database),
                 parameters={"cutoffs": [60], "seed": 42},
                 code_revision="e" * 40,
@@ -1177,7 +1220,7 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.43.0",
+                software_version="0.44.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1185,7 +1228,7 @@ class WalkForwardTests(unittest.TestCase):
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.43.0",
+                software_version="0.44.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1196,7 +1239,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
             self.assertEqual(manifest["schema_version"], 32)
-            self.assertEqual(manifest["software_version"], "0.43.0")
+            self.assertEqual(manifest["software_version"], "0.44.0")
             self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
@@ -1205,7 +1248,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 manifest["analysis_fingerprint"],
                 analysis_fingerprint(
-                    software_version="0.43.0",
+                    software_version="0.44.0",
                     database_digest=digest,
                     parameters=parameters,
                     candidate_cutoffs=(10, 60),
@@ -1384,6 +1427,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertIn('data-runner-up-cutoff="60"', chart_text)
             self.assertIn('data-runner-up-train-roi="0.04"', chart_text)
             self.assertIn('data-selection-margin="0.16"', chart_text)
+            self.assertNotIn("data-loo-influence", chart_text)
             self.assertIn(
                 "training ROI 20.00%, runner-up cutoff 60s at 4.00%, "
                 "selection margin 16.00%",
