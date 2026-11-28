@@ -5,6 +5,7 @@ import math
 import random
 import sqlite3
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from statistics import median
@@ -1417,6 +1418,51 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         "with the earliest fold used for exact ties. It is not a confidence interval or an "
         "independent validation sample."
     )
+    fold_lookup = {(row.source_kind, row.fold): row for row in run.folds}
+    for summary in run.summaries:
+        influence_rows = (
+            (
+                "min",
+                summary.selection_margin_roi_loo_min_omitted_fold,
+                summary.selection_margin_roi_loo_min,
+            ),
+            (
+                "max",
+                summary.selection_margin_roi_loo_max_omitted_fold,
+                summary.selection_margin_roi_loo_max,
+            ),
+        )
+        valid_influence_rows = [
+            (role, fold_number, loo_rho)
+            for role, fold_number, loo_rho in influence_rows
+            if fold_number is not None and loo_rho is not None
+        ]
+        if not valid_influence_rows:
+            lines.append(
+                f"LOO influence {summary.source_kind}: n/a "
+                "(no valid leave-one-fold-out re-estimates)."
+            )
+            continue
+        for role, fold_number, loo_rho in valid_influence_rows:
+            fold = fold_lookup[(summary.source_kind, fold_number)]
+            selection_margin = (
+                "n/a"
+                if fold.selection_margin is None
+                else f"{fold.selection_margin:.1%}"
+            )
+            test_start = datetime.fromtimestamp(
+                fold.test_start_ts, tz=UTC
+            ).isoformat().replace("+00:00", "Z")
+            test_end = datetime.fromtimestamp(
+                fold.test_end_ts, tz=UTC
+            ).isoformat().replace("+00:00", "Z")
+            lines.append(
+                f"LOO influence {summary.source_kind} {role}: "
+                f"omitted_fold=F{fold_number}, loo_rho={loo_rho:.3f}, "
+                f"selection_margin={selection_margin}, oos_roi={fold.test_roi:.1%}, "
+                f"test_markets={fold.test_markets}, test_spent={fold.test_spent:.2f}, "
+                f"test_window_utc={test_start} to {test_end}."
+            )
     for stability in run.selection_stability:
         switch_rate = (
             "n/a"
