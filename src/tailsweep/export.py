@@ -38,7 +38,7 @@ FOLD_FIELDS = [
 ]
 
 CHART_WIDTH = 960
-CHART_HEIGHT = 720
+CHART_HEIGHT = 940
 SOURCE_COLORS = ["#176B87", "#9A4D00", "#5B4B8A", "#2E7D32"]
 CUTOFF_COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00"]
 DRAWDOWN_MARKERS = {
@@ -285,11 +285,12 @@ def _selection_data_attributes(fold: WalkForwardFold) -> str:
 def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
     """Render a dependency-free, deterministic SVG of aggregate OOS fold results."""
     folds = sorted(run.folds, key=lambda row: (row.source_kind, row.fold))
-    title = "Paper-trading walk-forward: OOS path and fold ROI"
+    title = "Paper-trading walk-forward: OOS path, fold ROI, and selection margin"
     description = (
-        "Top: cumulative non-overlapping test-fold PnL. Bottom: each fold ROI, "
+        "Top: cumulative non-overlapping test-fold PnL. Middle: each fold ROI, "
         "normalized by test spend; hollow squares show a fixed benchmark when configured. "
-        "Marker color shows the cutoff selected using the preceding training window."
+        "Bottom: training selection margin versus next-fold OOS ROI. Marker color shows "
+        "the cutoff selected using the preceding training window."
     )
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -656,6 +657,151 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f'<title>{escape(tooltip)}</title></circle>'
             )
 
+    margin_pairs = [fold for fold in folds if fold.selection_margin is not None]
+    margin_top, margin_bottom = 665.0, 800.0
+    margin_height = margin_bottom - margin_top
+    lines.append(
+        f'<rect x="{left:.1f}" y="{margin_top:.1f}" width="{plot_width:.1f}" '
+        f'height="{margin_height:.1f}" fill="#FBFCFC" stroke="#D5D8DC"/>'
+    )
+    lines.append(
+        '<text x="90" y="650" font-family="sans-serif" font-size="12" '
+        'font-weight="700" fill="#34495E">Selection margin vs next-fold OOS ROI</text>'
+    )
+    if margin_pairs:
+        margin_values = [0.0] + [
+            fold.selection_margin
+            for fold in margin_pairs
+            if fold.selection_margin is not None
+        ]
+        margin_min, margin_max = min(margin_values), max(margin_values)
+        if margin_min == margin_max:
+            margin_padding = max(0.01, abs(margin_min) * 0.1)
+        else:
+            margin_padding = (margin_max - margin_min) * 0.1
+        margin_min -= margin_padding
+        margin_max += margin_padding
+        scatter_roi_values = [0.0] + [fold.test_roi for fold in margin_pairs]
+        scatter_roi_min = min(scatter_roi_values)
+        scatter_roi_max = max(scatter_roi_values)
+        if scatter_roi_min == scatter_roi_max:
+            scatter_roi_padding = max(0.01, abs(scatter_roi_min) * 0.1)
+        else:
+            scatter_roi_padding = (scatter_roi_max - scatter_roi_min) * 0.1
+        scatter_roi_min -= scatter_roi_padding
+        scatter_roi_max += scatter_roi_padding
+
+        def margin_x_position(value: float) -> float:
+            return left + (
+                (value - margin_min) / (margin_max - margin_min)
+            ) * plot_width
+
+        def scatter_roi_y_position(value: float) -> float:
+            return margin_bottom - (
+                (value - scatter_roi_min)
+                / (scatter_roi_max - scatter_roi_min)
+            ) * margin_height
+
+        for value in sorted({margin_min, 0.0, margin_max}):
+            x = margin_x_position(value)
+            is_zero = value == 0.0
+            lines.append(
+                f'<line x1="{x:.1f}" y1="{margin_top:.1f}" x2="{x:.1f}" '
+                f'y2="{margin_bottom:.1f}" '
+                f'stroke="{"#7B7D7D" if is_zero else "#E5E7E9"}" '
+                f'stroke-width="{1.2 if is_zero else 1}"/>'
+            )
+            lines.append(
+                f'<text x="{x:.1f}" y="{margin_bottom + 16:.1f}" text-anchor="middle" '
+                f'font-family="sans-serif" font-size="10" fill="#5D6D7E">{value:.1%}</text>'
+            )
+        for value in sorted({scatter_roi_min, 0.0, scatter_roi_max}):
+            y = scatter_roi_y_position(value)
+            is_zero = value == 0.0
+            lines.append(
+                f'<line x1="{left:.1f}" y1="{y:.1f}" x2="{right:.1f}" y2="{y:.1f}" '
+                f'stroke="{"#7B7D7D" if is_zero else "#E5E7E9"}" '
+                f'stroke-width="{1.2 if is_zero else 1}"/>'
+            )
+            lines.append(
+                f'<text x="{left - 10:.1f}" y="{y + 4:.1f}" text-anchor="end" '
+                f'font-family="sans-serif" font-size="10" fill="#5D6D7E">{value:.1%}</text>'
+            )
+
+        for source_index, source in enumerate(source_names):
+            source_pairs = [
+                fold for fold in margin_pairs if fold.source_kind == source
+            ]
+            offset = (source_index - (len(source_names) - 1) / 2) * 5
+            for fold in source_pairs:
+                selection_margin = fold.selection_margin
+                if selection_margin is None:
+                    continue
+                x = margin_x_position(selection_margin) + offset
+                y = scatter_roi_y_position(fold.test_roi)
+                test_window = (
+                    f"{_format_utc_timestamp(fold.test_start_ts)} to "
+                    f"{_format_utc_timestamp(fold.test_end_ts)}"
+                )
+                tooltip = (
+                    f"{source} fold {fold.fold}: selection margin "
+                    f"{selection_margin:.2%}, next-fold OOS ROI {fold.test_roi:.2%}, "
+                    f"cutoff {fold.selected_cutoff}s, test markets {fold.test_markets}, "
+                    f"spent {_format_number(fold.test_spent)} USDC, test window "
+                    f"{test_window}"
+                )
+                lines.append(
+                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" '
+                    f'fill="{cutoff_colors[fold.selected_cutoff]}" '
+                    f'stroke="{source_colors[source]}" stroke-width="2" '
+                    f'data-margin-roi-pair="true" data-fold="{fold.fold}" '
+                    f'data-source="{escape(source)}" '
+                    f'data-selection-margin="{selection_margin:.12g}" '
+                    f'data-fold-roi="{fold.test_roi:.12g}" '
+                    f'data-test-start-ts="{fold.test_start_ts}" '
+                    f'data-test-end-ts="{fold.test_end_ts}" '
+                    f'data-test-markets="{fold.test_markets}" '
+                    f'data-test-spent="{fold.test_spent:.12g}">'
+                    f'<title>{escape(tooltip)}</title></circle>'
+                )
+                lines.append(
+                    f'<text x="{x + 8:.1f}" y="{y - 7:.1f}" '
+                    'font-family="sans-serif" font-size="9" font-weight="700" '
+                    f'fill="{source_colors[source]}" pointer-events="none">'
+                    f'F{fold.fold}</text>'
+                )
+    else:
+        lines.append(
+            '<text x="507.5" y="735" text-anchor="middle" '
+            'font-family="sans-serif" font-size="15" fill="#566573">'
+            'No paired selection margins available</text>'
+        )
+        lines.append(
+            '<text x="507.5" y="759" text-anchor="middle" '
+            'font-family="sans-serif" font-size="11" fill="#7B7D7D">'
+            'Single-candidate folds have no runner-up margin.</text>'
+        )
+
+    margin_summary_parts = []
+    for source in source_names:
+        summary = summaries.get(source)
+        if summary is None:
+            continue
+        rho = (
+            "n/a"
+            if summary.selection_margin_roi_spearman is None
+            else f"{summary.selection_margin_roi_spearman:.3f}"
+        )
+        margin_summary_parts.append(
+            f"{source} rho={rho} (n={summary.selection_margin_roi_pairs})"
+        )
+    if margin_summary_parts:
+        lines.append(
+            '<text x="925" y="650" text-anchor="end" '
+            'font-family="sans-serif" font-size="10" fill="#566573">'
+            f'{escape("; ".join(margin_summary_parts))}</text>'
+        )
+
     lines.extend(
         [
             (
@@ -674,6 +820,16 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 'transform="rotate(-90 22 538)">Fold OOS ROI</text>'
             ),
             (
+                '<text x="22" y="732" text-anchor="middle" '
+                'font-family="sans-serif" font-size="12" fill="#34495E" '
+                'transform="rotate(-90 22 732)">Next-fold OOS ROI</text>'
+            ),
+            (
+                '<text x="508" y="835" text-anchor="middle" '
+                'font-family="sans-serif" font-size="12" fill="#34495E">'
+                "Training selection margin</text>"
+            ),
+            (
                 '<text x="90" y="462" font-family="sans-serif" font-size="12" '
                 'font-weight="700" fill="#34495E">Fold ROI normalized by test spend</text>'
             ),
@@ -683,21 +839,21 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
     for index, source in enumerate(sorted(series)):
         x = legend_x + index * 150
         lines.append(
-            f'<line x1="{x}" y1="635" x2="{x + 24}" y2="635" '
+            f'<line x1="{x}" y1="860" x2="{x + 24}" y2="860" '
             f'stroke="{source_colors[source]}" stroke-width="3"/>'
         )
         lines.append(
-            f'<text x="{x + 30}" y="639" font-family="sans-serif" font-size="11" '
+            f'<text x="{x + 30}" y="864" font-family="sans-serif" font-size="11" '
             f'fill="#34495E">{escape(source)}</text>'
         )
     cutoff_start = 420
     for index, cutoff in enumerate(run.candidate_cutoffs):
         x = cutoff_start + index * 105
         lines.append(
-            f'<circle cx="{x}" cy="635" r="5" fill="{cutoff_colors[cutoff]}"/>'
+            f'<circle cx="{x}" cy="860" r="5" fill="{cutoff_colors[cutoff]}"/>'
         )
         lines.append(
-            f'<text x="{x + 10}" y="639" font-family="sans-serif" font-size="11" '
+            f'<text x="{x + 10}" y="864" font-family="sans-serif" font-size="11" '
             f'fill="#34495E">cutoff {cutoff}s</text>'
         )
     if has_drawdown_markers:
@@ -709,46 +865,46 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
         for role, text, x in marker_legend:
             label, color = DRAWDOWN_MARKERS[role]
             lines.append(
-                f'<circle cx="{x}" cy="660" r="8" fill="#FFFFFF" '
+                f'<circle cx="{x}" cy="885" r="8" fill="#FFFFFF" '
                 f'stroke="{color}" stroke-width="2"/>'
             )
             lines.append(
-                f'<text x="{x}" y="663" text-anchor="middle" '
+                f'<text x="{x}" y="888" text-anchor="middle" '
                 f'font-family="sans-serif" font-size="8" font-weight="700" '
                 f'fill="{color}">{label}</text>'
             )
             lines.append(
-                f'<text x="{x + 12}" y="664" font-family="sans-serif" '
+                f'<text x="{x + 12}" y="889" font-family="sans-serif" '
                 f'font-size="10" fill="#34495E">{text}</text>'
             )
     if has_worst_fold_markers:
         label, color = WORST_FOLD_MARKER
         lines.append(
-            '<circle cx="425" cy="660" r="9" fill="none" '
+            '<circle cx="425" cy="885" r="9" fill="none" '
             f'stroke="{color}" stroke-width="2" stroke-dasharray="3 2"/>'
         )
         lines.append(
-            '<text x="425" y="663" text-anchor="middle" '
+            '<text x="425" y="888" text-anchor="middle" '
             'font-family="sans-serif" font-size="8" font-weight="700" '
             f'fill="{color}">{label}</text>'
         )
         lines.append(
-            '<text x="439" y="664" font-family="sans-serif" '
+            '<text x="439" y="889" font-family="sans-serif" '
             'font-size="10" fill="#34495E">W worst fold ROI</text>'
         )
     if has_benchmark_markers:
         lines.append(
-            '<rect x="650" y="655" width="10" height="10" fill="#FFFFFF" '
+            '<rect x="650" y="880" width="10" height="10" fill="#FFFFFF" '
             'stroke="#34495E" stroke-width="2"/>'
         )
         lines.append(
-            '<text x="666" y="664" font-family="sans-serif" font-size="10" '
+            '<text x="666" y="889" font-family="sans-serif" font-size="10" '
             'fill="#34495E">fixed benchmark</text>'
         )
     lines.append(
-        '<text x="480" y="702" text-anchor="middle" font-family="sans-serif" '
+        '<text x="480" y="925" text-anchor="middle" font-family="sans-serif" '
         'font-size="11" fill="#7B7D7D">Observed fold results; no confidence bands. '
-        'Exploratory until validated on sufficient real markets.</text>'
+        'Selection-margin scatter is descriptive; exploratory until validated on sufficient real markets.</text>'
     )
     lines.append('</svg>')
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
