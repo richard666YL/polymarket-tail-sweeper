@@ -47,7 +47,7 @@ DRAWDOWN_MARKERS = {
     "recovery": ("R", "#6A1B9A"),
 }
 WORST_FOLD_MARKER = ("W", "#7D6608")
-MANIFEST_SCHEMA_VERSION = 30
+MANIFEST_SCHEMA_VERSION = 31
 
 
 def file_sha256(path: Path) -> str:
@@ -792,8 +792,20 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             if summary.selection_margin_roi_spearman is None
             else f"{summary.selection_margin_roi_spearman:.3f}"
         )
+        loo_range = (
+            "n/a"
+            if summary.selection_margin_roi_loo_min is None
+            or summary.selection_margin_roi_loo_max is None
+            else (
+                f"[{summary.selection_margin_roi_loo_min:.3f},"
+                f"{summary.selection_margin_roi_loo_max:.3f}]"
+            )
+        )
         margin_summary_parts.append(
-            f"{source} rho={rho} (n={summary.selection_margin_roi_pairs})"
+            f"{source} rho={rho} (n={summary.selection_margin_roi_pairs}), "
+            f"LOO={loo_range} "
+            f"({summary.selection_margin_roi_loo_valid}/"
+            f"{summary.selection_margin_roi_pairs})"
         )
     if margin_summary_parts:
         lines.append(

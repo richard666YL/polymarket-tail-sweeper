@@ -137,6 +137,9 @@ class WalkForwardSummary:
     fold_roi_mad: float
     selection_margin_roi_pairs: int
     selection_margin_roi_spearman: float | None
+    selection_margin_roi_loo_valid: int
+    selection_margin_roi_loo_min: float | None
+    selection_margin_roi_loo_max: float | None
     worst_fold: int
     worst_fold_roi: float
     roi_ci_low: float
@@ -487,6 +490,22 @@ def _spearman_correlation(
     return max(-1.0, min(1.0, correlation))
 
 
+def _leave_one_out_spearman(
+    first: list[float], second: list[float]
+) -> list[float]:
+    if len(first) != len(second):
+        raise ValueError("Spearman inputs must have equal length")
+    correlations: list[float] = []
+    for omitted in range(len(first)):
+        correlation = _spearman_correlation(
+            first[:omitted] + first[omitted + 1 :],
+            second[:omitted] + second[omitted + 1 :],
+        )
+        if correlation is not None:
+            correlations.append(correlation)
+    return correlations
+
+
 def run_walk_forward(
     results: list[Result],
     candidate_cutoffs: list[int],
@@ -764,6 +783,10 @@ def run_walk_forward(
             [margin for margin, _ in margin_roi_pairs],
             [roi for _, roi in margin_roi_pairs],
         )
+        margin_roi_loo = _leave_one_out_spearman(
+            [margin for margin, _ in margin_roi_pairs],
+            [roi for _, roi in margin_roi_pairs],
+        )
         positive_folds = sum(roi > 0 for roi in fold_rois)
         median_fold_roi = median(fold_rois)
         worst_fold = min(source_folds, key=lambda row: (row.test_roi, row.fold))
@@ -814,6 +837,13 @@ def run_walk_forward(
                 ),
                 selection_margin_roi_pairs=len(margin_roi_pairs),
                 selection_margin_roi_spearman=margin_roi_spearman,
+                selection_margin_roi_loo_valid=len(margin_roi_loo),
+                selection_margin_roi_loo_min=(
+                    min(margin_roi_loo) if margin_roi_loo else None
+                ),
+                selection_margin_roi_loo_max=(
+                    max(margin_roi_loo) if margin_roi_loo else None
+                ),
                 worst_fold=worst_fold.fold,
                 worst_fold_roi=worst_fold.test_roi,
                 roi_ci_low=primary.roi_ci_low,
@@ -1305,6 +1335,15 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             if summary.selection_margin_roi_spearman is None
             else f"{summary.selection_margin_roi_spearman:.3f}"
         )
+        margin_roi_loo_range = (
+            "n/a"
+            if summary.selection_margin_roi_loo_min is None
+            or summary.selection_margin_roi_loo_max is None
+            else (
+                f"[{summary.selection_margin_roi_loo_min:.3f}, "
+                f"{summary.selection_margin_roi_loo_max:.3f}]"
+            )
+        )
         lines.append(
             f"OOS summary {summary.source_kind}: folds={summary.folds}, "
             f"markets={summary.test_markets}, pnl={summary.pnl:.2f}, "
@@ -1316,6 +1355,9 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             f"fold_roi_mad={summary.fold_roi_mad:.1%}, "
             f"selection_margin_oos_spearman={margin_roi_spearman} "
             f"(pairs={summary.selection_margin_roi_pairs}), "
+            f"selection_margin_loo_range={margin_roi_loo_range} "
+            f"(valid={summary.selection_margin_roi_loo_valid}/"
+            f"{summary.selection_margin_roi_pairs}), "
             f"worst_fold={summary.worst_fold} "
             f"({summary.worst_fold_roi:.1%}), "
             f"max_drawdown={summary.max_drawdown:.2f} "
@@ -1335,6 +1377,12 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         "is n/a with fewer than two pairs or a constant ranked series. It is descriptive, "
         "not a significance test or evidence that a wider training margin predicts OOS "
         "performance."
+    )
+    lines.append(
+        "Selection-margin leave-one-fold-out note: each paired fold is omitted once and "
+        "Spearman rho is recomputed on the remainder; invalid re-estimates have fewer than "
+        "two pairs or a constant ranked series. The reported min/max range is an influence "
+        "diagnostic, not a confidence interval or an independent validation sample."
     )
     for stability in run.selection_stability:
         switch_rate = (
