@@ -143,6 +143,8 @@ class WalkForwardSummary:
     selection_margin_roi_loo_min_omitted_fold: int | None
     selection_margin_roi_loo_max: float | None
     selection_margin_roi_loo_max_omitted_fold: int | None
+    selection_margin_roi_loo_max_abs_shift: float | None
+    selection_margin_roi_loo_max_abs_shift_omitted_fold: int | None
     selection_margin_roi_loo_direction: str
     worst_fold: int
     worst_fold_roi: float
@@ -825,6 +827,17 @@ def run_walk_forward(
             if margin_roi_loo
             else None
         )
+        margin_roi_loo_max_abs_shift = (
+            min(
+                (
+                    (fold_number, abs(loo_rho - margin_roi_spearman))
+                    for fold_number, loo_rho in margin_roi_loo
+                ),
+                key=lambda row: (-row[1], row[0]),
+            )
+            if margin_roi_spearman is not None and margin_roi_loo
+            else None
+        )
         loo_estimates.extend(
             WalkForwardLooEstimate(
                 source_kind=source,
@@ -895,6 +908,16 @@ def run_walk_forward(
                 ),
                 selection_margin_roi_loo_max_omitted_fold=(
                     margin_roi_loo_max[0] if margin_roi_loo_max is not None else None
+                ),
+                selection_margin_roi_loo_max_abs_shift=(
+                    margin_roi_loo_max_abs_shift[1]
+                    if margin_roi_loo_max_abs_shift is not None
+                    else None
+                ),
+                selection_margin_roi_loo_max_abs_shift_omitted_fold=(
+                    margin_roi_loo_max_abs_shift[0]
+                    if margin_roi_loo_max_abs_shift is not None
+                    else None
                 ),
                 selection_margin_roi_loo_direction=_classify_loo_direction(
                     margin_roi_loo_min[1] if margin_roi_loo_min is not None else None,
@@ -1410,6 +1433,15 @@ def format_walk_forward(run: WalkForwardRun) -> str:
                 f"max:F{summary.selection_margin_roi_loo_max_omitted_fold}"
             )
         )
+        margin_roi_loo_max_abs_shift = (
+            "n/a"
+            if summary.selection_margin_roi_loo_max_abs_shift is None
+            or summary.selection_margin_roi_loo_max_abs_shift_omitted_fold is None
+            else (
+                f"{summary.selection_margin_roi_loo_max_abs_shift:.3f} "
+                f"(omit=F{summary.selection_margin_roi_loo_max_abs_shift_omitted_fold})"
+            )
+        )
         lines.append(
             f"OOS summary {summary.source_kind}: folds={summary.folds}, "
             f"markets={summary.test_markets}, pnl={summary.pnl:.2f}, "
@@ -1426,6 +1458,7 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             f"{summary.selection_margin_roi_pairs}, "
             f"omitted_folds={margin_roi_loo_omitted_folds}, "
             f"direction={summary.selection_margin_roi_loo_direction}), "
+            f"selection_margin_loo_max_abs_shift={margin_roi_loo_max_abs_shift}, "
             f"worst_fold={summary.worst_fold} "
             f"({summary.worst_fold_roi:.1%}), "
             f"max_drawdown={summary.max_drawdown:.2f} "
@@ -1453,6 +1486,12 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         "diagnostic; its omitted fold IDs identify the observations producing each extreme, "
         "with the earliest fold used for exact ties. It is not a confidence interval or an "
         "independent validation sample."
+    )
+    lines.append(
+        "LOO maximum absolute shift note: the diagnostic is the largest absolute change "
+        "between the full-fold Spearman rho and a valid leave-one-fold-out rho; the omitted "
+        "fold identifies the most influential observation by this metric, with the earliest "
+        "fold used for exact ties. It measures sensitivity, not statistical significance."
     )
     lines.append(
         "LOO direction labels: stable_positive means every valid re-estimate is strictly "

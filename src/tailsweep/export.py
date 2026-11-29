@@ -54,7 +54,10 @@ INFLUENCE_FIELDS = [
 LOO_FIELDS = [
     "source_kind",
     "omitted_fold",
+    "full_rho",
     "loo_rho",
+    "absolute_shift",
+    "is_max_absolute_shift",
     "is_min",
     "is_max",
     "loo_direction",
@@ -82,7 +85,7 @@ LOO_INFLUENCE_MARKERS = {
     "min": ("#B71C1C", "4 2", 9),
     "max": ("#1B5E20", "1 2", 12),
 }
-MANIFEST_SCHEMA_VERSION = 35
+MANIFEST_SCHEMA_VERSION = 36
 
 
 def file_sha256(path: Path) -> str:
@@ -888,13 +891,23 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
                 f"F{summary.selection_margin_roi_loo_max_omitted_fold}"
             )
         )
+        loo_max_abs_shift = (
+            "n/a"
+            if summary.selection_margin_roi_loo_max_abs_shift is None
+            or summary.selection_margin_roi_loo_max_abs_shift_omitted_fold is None
+            else (
+                f"{summary.selection_margin_roi_loo_max_abs_shift:.3f} "
+                f"at F{summary.selection_margin_roi_loo_max_abs_shift_omitted_fold}"
+            )
+        )
         margin_summary_parts.append(
             f"{source} rho={rho} (n={summary.selection_margin_roi_pairs}), "
             f"LOO={loo_range} "
             f"({summary.selection_margin_roi_loo_valid}/"
             f"{summary.selection_margin_roi_pairs}; "
             f"min/max omit={loo_omitted_folds}; "
-            f"direction={summary.selection_margin_roi_loo_direction})"
+            f"direction={summary.selection_margin_roi_loo_direction}), "
+            f"max |shift|={loo_max_abs_shift}"
         )
     if margin_summary_parts:
         lines.append(
@@ -1090,7 +1103,15 @@ def _write_walk_forward_loo(run: WalkForwardRun, path: Path) -> None:
                 {
                     "source_kind": estimate.source_kind,
                     "omitted_fold": estimate.omitted_fold,
-                    "loo_rho": estimate.loo_rho,
+                    "full_rho": f"{summary.selection_margin_roi_spearman:.12g}",
+                    "loo_rho": f"{estimate.loo_rho:.12g}",
+                    "absolute_shift": (
+                        f"{abs(estimate.loo_rho - summary.selection_margin_roi_spearman):.12g}"
+                    ),
+                    "is_max_absolute_shift": (
+                        estimate.omitted_fold
+                        == summary.selection_margin_roi_loo_max_abs_shift_omitted_fold
+                    ),
                     "is_min": (
                         estimate.omitted_fold
                         == summary.selection_margin_roi_loo_min_omitted_fold

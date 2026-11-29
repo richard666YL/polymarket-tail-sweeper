@@ -714,6 +714,10 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(
             summary.selection_margin_roi_loo_direction, "sign_sensitive"
         )
+        self.assertAlmostEqual(summary.selection_margin_roi_loo_max_abs_shift, 0.9)
+        self.assertEqual(
+            summary.selection_margin_roi_loo_max_abs_shift_omitted_fold, 1
+        )
         self.assertEqual(
             [(row.omitted_fold, row.loo_rho) for row in run.loo_estimates],
             [(1, -0.5), (2, 0.5), (3, 0.5), (4, 1.0)],
@@ -730,6 +734,10 @@ class WalkForwardTests(unittest.TestCase):
             "direction=sign_sensitive)",
             report,
         )
+        self.assertIn(
+            "selection_margin_loo_max_abs_shift=0.900 (omit=F1)", report
+        )
+        self.assertIn("measures sensitivity, not statistical significance", report)
         self.assertIn(
             "LOO influence official min: omitted_fold=F1, loo_rho=-0.500, "
             "selection_margin=6.0%, oos_roi=12.0%, test_markets=1, "
@@ -817,7 +825,10 @@ class WalkForwardTests(unittest.TestCase):
                 [
                     (
                         row["omitted_fold"],
+                        row["full_rho"],
                         row["loo_rho"],
+                        row["absolute_shift"],
+                        row["is_max_absolute_shift"],
                         row["is_min"],
                         row["is_max"],
                         row["loo_direction"],
@@ -825,10 +836,10 @@ class WalkForwardTests(unittest.TestCase):
                     for row in loo_rows
                 ],
                 [
-                    ("1", "-0.5", "True", "False", "sign_sensitive"),
-                    ("2", "0.5", "False", "False", "sign_sensitive"),
-                    ("3", "0.5", "False", "False", "sign_sensitive"),
-                    ("4", "1.0", "False", "True", "sign_sensitive"),
+                    ("1", "0.4", "-0.5", "0.9", "True", "True", "False", "sign_sensitive"),
+                    ("2", "0.4", "0.5", "0.1", "False", "False", "False", "sign_sensitive"),
+                    ("3", "0.4", "0.5", "0.1", "False", "False", "False", "sign_sensitive"),
+                    ("4", "0.4", "1", "0.6", "False", "False", "True", "sign_sensitive"),
                 ],
             )
             self.assertEqual(loo_rows[0]["selection_margin"], "0.06")
@@ -924,6 +935,10 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIsNone(summary.selection_margin_roi_loo_min_omitted_fold)
         self.assertIsNone(summary.selection_margin_roi_loo_max)
         self.assertIsNone(summary.selection_margin_roi_loo_max_omitted_fold)
+        self.assertIsNone(summary.selection_margin_roi_loo_max_abs_shift)
+        self.assertIsNone(
+            summary.selection_margin_roi_loo_max_abs_shift_omitted_fold
+        )
         self.assertEqual(summary.selection_margin_roi_loo_direction, "indeterminate")
         self.assertEqual(summary.worst_fold, 3)
         self.assertAlmostEqual(summary.worst_fold_roi, -0.4)
@@ -1398,7 +1413,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_influence.read_bytes(), second_influence.read_bytes())
             self.assertEqual(first_loo.read_bytes(), second_loo.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 35)
+            self.assertEqual(manifest["schema_version"], 36)
             self.assertEqual(manifest["software_version"], "0.48.0")
             self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
@@ -1481,6 +1496,14 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 manifest["summaries"][0]["selection_margin_roi_loo_direction"],
                 "indeterminate",
+            )
+            self.assertIsNone(
+                manifest["summaries"][0]["selection_margin_roi_loo_max_abs_shift"]
+            )
+            self.assertIsNone(
+                manifest["summaries"][0][
+                    "selection_margin_roi_loo_max_abs_shift_omitted_fold"
+                ]
             )
             self.assertEqual(manifest["summaries"][0]["worst_fold"], 1)
             self.assertEqual(manifest["summaries"][0]["worst_fold_roi"], -0.2)
@@ -1582,9 +1605,10 @@ class WalkForwardTests(unittest.TestCase):
             )
             self.assertEqual(
                 first_loo.read_text(encoding="utf-8"),
-                "source_kind,omitted_fold,loo_rho,is_min,is_max,loo_direction,"
-                "selection_margin,test_roi,test_markets,test_spent,test_start_ts,"
-                "test_end_ts,test_start_utc,test_end_utc\n",
+                "source_kind,omitted_fold,full_rho,loo_rho,absolute_shift,"
+                "is_max_absolute_shift,is_min,is_max,loo_direction,selection_margin,"
+                "test_roi,test_markets,test_spent,test_start_ts,test_end_ts,"
+                "test_start_utc,test_end_utc\n",
             )
             chart_text = first_chart.read_text(encoding="utf-8")
             ET.fromstring(chart_text)
