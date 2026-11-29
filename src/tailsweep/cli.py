@@ -295,8 +295,10 @@ def main() -> None:
                 },
             )
             influence_path = manifest_path.parent / "walk_forward_influence.csv"
+            loo_path = manifest_path.parent / "walk_forward_loo.csv"
             print(
-                f"exported={manifest_path},{folds_path},{influence_path},{chart_path}"
+                f"exported={manifest_path},{folds_path},{influence_path},"
+                f"{loo_path},{chart_path}"
             )
 
 

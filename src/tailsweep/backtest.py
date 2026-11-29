@@ -220,6 +220,13 @@ class WalkForwardTrainSizeSensitivity:
 
 
 @dataclass(frozen=True)
+class WalkForwardLooEstimate:
+    source_kind: str
+    omitted_fold: int
+    loo_rho: float
+
+
+@dataclass(frozen=True)
 class WalkForwardRun:
     candidate_cutoffs: tuple[int, ...]
     train_size: int
@@ -232,6 +239,7 @@ class WalkForwardRun:
     robustness: list[WalkForwardRobustness]
     benchmarks: list[WalkForwardBenchmark]
     train_size_sensitivity: list[WalkForwardTrainSizeSensitivity]
+    loo_estimates: list[WalkForwardLooEstimate]
 
 
 def _latest_reference(db: sqlite3.Connection, target_ms: int, official: int) -> sqlite3.Row | None:
@@ -737,6 +745,7 @@ def run_walk_forward(
 
     summaries: list[WalkForwardSummary] = []
     robustness: list[WalkForwardRobustness] = []
+    loo_estimates: list[WalkForwardLooEstimate] = []
     for source, rows in oos_results.items():
         if not rows:
             continue
@@ -815,6 +824,14 @@ def run_walk_forward(
             min(margin_roi_loo, key=lambda row: (-row[1], row[0]))
             if margin_roi_loo
             else None
+        )
+        loo_estimates.extend(
+            WalkForwardLooEstimate(
+                source_kind=source,
+                omitted_fold=fold_number,
+                loo_rho=loo_rho,
+            )
+            for fold_number, loo_rho in margin_roi_loo
         )
         positive_folds = sum(roi > 0 for roi in fold_rois)
         median_fold_roi = median(fold_rois)
@@ -973,6 +990,7 @@ def run_walk_forward(
         robustness=robustness,
         benchmarks=benchmarks,
         train_size_sensitivity=[],
+        loo_estimates=loo_estimates,
     )
     if train_size_sensitivity is None:
         return run

@@ -51,6 +51,22 @@ INFLUENCE_FIELDS = [
     "test_start_utc",
     "test_end_utc",
 ]
+LOO_FIELDS = [
+    "source_kind",
+    "omitted_fold",
+    "loo_rho",
+    "is_min",
+    "is_max",
+    "loo_direction",
+    "selection_margin",
+    "test_roi",
+    "test_markets",
+    "test_spent",
+    "test_start_ts",
+    "test_end_ts",
+    "test_start_utc",
+    "test_end_utc",
+]
 
 CHART_WIDTH = 960
 CHART_HEIGHT = 940
@@ -66,7 +82,7 @@ LOO_INFLUENCE_MARKERS = {
     "min": ("#B71C1C", "4 2", 9),
     "max": ("#1B5E20", "1 2", 12),
 }
-MANIFEST_SCHEMA_VERSION = 34
+MANIFEST_SCHEMA_VERSION = 35
 
 
 def file_sha256(path: Path) -> str:
@@ -198,10 +214,12 @@ def verify_walk_forward_manifest(
         raise TypeError("candidate_cutoffs must be an integer list")
     if (
         not isinstance(files, dict)
-        or set(files) != {"chart", "folds", "influence"}
+        or set(files) != {"chart", "folds", "influence", "loo"}
         or not all(isinstance(name, str) for name in files.values())
     ):
-        raise TypeError("files must map chart, folds, and influence to filenames")
+        raise TypeError(
+            "files must map chart, folds, influence, and loo to filenames"
+        )
     expected_artifact_names = set(files.values())
     if (
         not isinstance(artifacts, dict)
@@ -1056,6 +1074,44 @@ def _write_walk_forward_influence(run: WalkForwardRun, path: Path) -> None:
                 )
 
 
+def _write_walk_forward_loo(run: WalkForwardRun, path: Path) -> None:
+    """Write every valid fold-level LOO re-estimate in deterministic order."""
+    fold_lookup = {(fold.source_kind, fold.fold): fold for fold in run.folds}
+    summary_lookup = {summary.source_kind: summary for summary in run.summaries}
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=LOO_FIELDS, lineterminator="\n")
+        writer.writeheader()
+        for estimate in sorted(
+            run.loo_estimates, key=lambda row: (row.source_kind, row.omitted_fold)
+        ):
+            fold = fold_lookup[(estimate.source_kind, estimate.omitted_fold)]
+            summary = summary_lookup[estimate.source_kind]
+            writer.writerow(
+                {
+                    "source_kind": estimate.source_kind,
+                    "omitted_fold": estimate.omitted_fold,
+                    "loo_rho": estimate.loo_rho,
+                    "is_min": (
+                        estimate.omitted_fold
+                        == summary.selection_margin_roi_loo_min_omitted_fold
+                    ),
+                    "is_max": (
+                        estimate.omitted_fold
+                        == summary.selection_margin_roi_loo_max_omitted_fold
+                    ),
+                    "loo_direction": summary.selection_margin_roi_loo_direction,
+                    "selection_margin": fold.selection_margin,
+                    "test_roi": fold.test_roi,
+                    "test_markets": fold.test_markets,
+                    "test_spent": fold.test_spent,
+                    "test_start_ts": fold.test_start_ts,
+                    "test_end_ts": fold.test_end_ts,
+                    "test_start_utc": _format_utc_timestamp(fold.test_start_ts),
+                    "test_end_utc": _format_utc_timestamp(fold.test_end_ts),
+                }
+            )
+
+
 def write_walk_forward_export(
     run: WalkForwardRun,
     output_dir: Path,
@@ -1070,10 +1126,12 @@ def write_walk_forward_export(
     manifest_path = output_dir / "walk_forward_manifest.json"
     folds_path = output_dir / "walk_forward_folds.csv"
     influence_path = output_dir / "walk_forward_influence.csv"
+    loo_path = output_dir / "walk_forward_loo.csv"
     chart_path = output_dir / "walk_forward_oos.svg"
 
     write_walk_forward_chart(run, chart_path)
     _write_walk_forward_influence(run, influence_path)
+    _write_walk_forward_loo(run, loo_path)
 
     with folds_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=FOLD_FIELDS, lineterminator="\n")
@@ -1085,6 +1143,7 @@ def write_walk_forward_export(
         chart_path.name: file_sha256(chart_path),
         folds_path.name: file_sha256(folds_path),
         influence_path.name: file_sha256(influence_path),
+        loo_path.name: file_sha256(loo_path),
     }
 
     fingerprint = analysis_fingerprint(
@@ -1116,6 +1175,7 @@ def write_walk_forward_export(
             "chart": chart_path.name,
             "folds": folds_path.name,
             "influence": influence_path.name,
+            "loo": loo_path.name,
         },
         "artifacts": artifacts,
     }

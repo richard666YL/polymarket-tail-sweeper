@@ -651,7 +651,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.47.0",
+                software_version="0.48.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [10, 60]},
             )
@@ -714,6 +714,10 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(
             summary.selection_margin_roi_loo_direction, "sign_sensitive"
         )
+        self.assertEqual(
+            [(row.omitted_fold, row.loo_rho) for row in run.loo_estimates],
+            [(1, -0.5), (2, 0.5), (3, 0.5), (4, 1.0)],
+        )
         report = format_walk_forward(run)
         self.assertIn(
             "selection_margin_loo_range=[-0.500, 1.000] "
@@ -739,7 +743,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.47.0",
+                software_version="0.48.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [10, 60]},
             )
@@ -801,6 +805,31 @@ class WalkForwardTests(unittest.TestCase):
                     },
                 ],
             )
+            loo_path = Path(directory) / "walk_forward_loo.csv"
+            with loo_path.open(encoding="utf-8", newline="") as handle:
+                loo_rows = list(csv.DictReader(handle))
+            self.assertEqual(
+                [
+                    (
+                        row["omitted_fold"],
+                        row["loo_rho"],
+                        row["is_min"],
+                        row["is_max"],
+                        row["loo_direction"],
+                    )
+                    for row in loo_rows
+                ],
+                [
+                    ("1", "-0.5", "True", "False", "sign_sensitive"),
+                    ("2", "0.5", "False", "False", "sign_sensitive"),
+                    ("3", "0.5", "False", "False", "sign_sensitive"),
+                    ("4", "1.0", "False", "True", "sign_sensitive"),
+                ],
+            )
+            self.assertEqual(loo_rows[0]["selection_margin"], "0.06")
+            self.assertEqual(loo_rows[0]["test_roi"], "0.12")
+            self.assertEqual(loo_rows[0]["test_start_utc"], "1970-01-01T00:26:40Z")
+            self.assertEqual(loo_rows[3]["test_end_utc"], "1970-01-01T00:41:40Z")
 
     def test_selection_margin_loo_direction_can_be_stably_negative(self) -> None:
         results: list[Result] = []
@@ -920,7 +949,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.47.0",
+                software_version="0.48.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -1158,7 +1187,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.47.0",
+                software_version="0.48.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -1180,38 +1209,38 @@ class WalkForwardTests(unittest.TestCase):
 
     def test_analysis_fingerprint_is_canonical_and_configuration_sensitive(self) -> None:
         first = analysis_fingerprint(
-            software_version="0.47.0",
+            software_version="0.48.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         reordered = analysis_fingerprint(
-            software_version="0.47.0",
+            software_version="0.48.0",
             database_digest="a" * 64,
             parameters={"cutoffs": [10, 60], "seed": 42},
             candidate_cutoffs=(10, 60),
         )
         changed_parameter = analysis_fingerprint(
-            software_version="0.47.0",
+            software_version="0.48.0",
             database_digest="a" * 64,
             parameters={"seed": 43, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_database = analysis_fingerprint(
-            software_version="0.47.0",
+            software_version="0.48.0",
             database_digest="b" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_revision = analysis_fingerprint(
-            software_version="0.47.0",
+            software_version="0.48.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
             code_revision="c" * 40,
         )
         changed_artifact = analysis_fingerprint(
-            software_version="0.47.0",
+            software_version="0.48.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
@@ -1243,7 +1272,7 @@ class WalkForwardTests(unittest.TestCase):
             manifest_path, folds_path, _ = write_walk_forward_export(
                 run,
                 root / "export",
-                software_version="0.47.0",
+                software_version="0.48.0",
                 database_digest=database_sha256(database),
                 parameters={"cutoffs": [60], "seed": 42},
                 code_revision="e" * 40,
@@ -1335,7 +1364,7 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.47.0",
+                software_version="0.48.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1343,7 +1372,7 @@ class WalkForwardTests(unittest.TestCase):
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.47.0",
+                software_version="0.48.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1354,10 +1383,13 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
             first_influence = first_manifest.parent / "walk_forward_influence.csv"
             second_influence = second_manifest.parent / "walk_forward_influence.csv"
+            first_loo = first_manifest.parent / "walk_forward_loo.csv"
+            second_loo = second_manifest.parent / "walk_forward_loo.csv"
             self.assertEqual(first_influence.read_bytes(), second_influence.read_bytes())
+            self.assertEqual(first_loo.read_bytes(), second_loo.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 34)
-            self.assertEqual(manifest["software_version"], "0.47.0")
+            self.assertEqual(manifest["schema_version"], 35)
+            self.assertEqual(manifest["software_version"], "0.48.0")
             self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
@@ -1366,7 +1398,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 manifest["analysis_fingerprint"],
                 analysis_fingerprint(
-                    software_version="0.47.0",
+                    software_version="0.48.0",
                     database_digest=digest,
                     parameters=parameters,
                     candidate_cutoffs=(10, 60),
@@ -1502,6 +1534,7 @@ class WalkForwardTests(unittest.TestCase):
                     "chart": "walk_forward_oos.svg",
                     "folds": "walk_forward_folds.csv",
                     "influence": "walk_forward_influence.csv",
+                    "loo": "walk_forward_loo.csv",
                 },
             )
             self.assertEqual(
@@ -1509,6 +1542,7 @@ class WalkForwardTests(unittest.TestCase):
                 {
                     "walk_forward_folds.csv",
                     "walk_forward_influence.csv",
+                    "walk_forward_loo.csv",
                     "walk_forward_oos.svg",
                 },
             )
@@ -1535,6 +1569,12 @@ class WalkForwardTests(unittest.TestCase):
                 "source_kind,role,loo_direction,omitted_fold,loo_rho,selection_margin,"
                 "test_roi,test_markets,test_spent,test_start_ts,test_end_ts,"
                 "test_start_utc,test_end_utc\n",
+            )
+            self.assertEqual(
+                first_loo.read_text(encoding="utf-8"),
+                "source_kind,omitted_fold,loo_rho,is_min,is_max,loo_direction,"
+                "selection_margin,test_roi,test_markets,test_spent,test_start_ts,"
+                "test_end_ts,test_start_utc,test_end_utc\n",
             )
             chart_text = first_chart.read_text(encoding="utf-8")
             ET.fromstring(chart_text)
