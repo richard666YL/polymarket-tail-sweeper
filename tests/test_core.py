@@ -720,6 +720,11 @@ class WalkForwardTests(unittest.TestCase):
         )
         report = format_walk_forward(run)
         self.assertIn(
+            "LOO path official: F1=-0.500 [min], F2=0.500, F3=0.500, "
+            "F4=1.000 [max].",
+            report,
+        )
+        self.assertIn(
             "selection_margin_loo_range=[-0.500, 1.000] "
             "(valid=4/4, omitted_folds=min:F1,max:F4, "
             "direction=sign_sensitive)",
@@ -940,6 +945,11 @@ class WalkForwardTests(unittest.TestCase):
         )
         self.assertIn(
             "LOO influence official: n/a "
+            "(no valid leave-one-fold-out re-estimates).",
+            format_walk_forward(run),
+        )
+        self.assertIn(
+            "LOO path official: n/a "
             "(no valid leave-one-fold-out re-estimates).",
             format_walk_forward(run),
         )

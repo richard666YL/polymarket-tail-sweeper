@@ -1461,6 +1461,9 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         "re-estimate. These labels do not measure significance or predictive strength."
     )
     fold_lookup = {(row.source_kind, row.fold): row for row in run.folds}
+    loo_lookup: dict[str, list[WalkForwardLooEstimate]] = {}
+    for estimate in run.loo_estimates:
+        loo_lookup.setdefault(estimate.source_kind, []).append(estimate)
     for summary in run.summaries:
         influence_rows = (
             (
@@ -1479,6 +1482,30 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             for role, fold_number, loo_rho in influence_rows
             if fold_number is not None and loo_rho is not None
         ]
+        source_loo = sorted(
+            loo_lookup.get(summary.source_kind, []),
+            key=lambda row: row.omitted_fold,
+        )
+        if source_loo:
+            path_parts: list[str] = []
+            for estimate in source_loo:
+                roles = [
+                    role
+                    for role, fold_number, _ in valid_influence_rows
+                    if fold_number == estimate.omitted_fold
+                ]
+                role_suffix = f" [{','.join(roles)}]" if roles else ""
+                path_parts.append(
+                    f"F{estimate.omitted_fold}={estimate.loo_rho:.3f}{role_suffix}"
+                )
+            lines.append(
+                f"LOO path {summary.source_kind}: {', '.join(path_parts)}."
+            )
+        else:
+            lines.append(
+                f"LOO path {summary.source_kind}: n/a "
+                "(no valid leave-one-fold-out re-estimates)."
+            )
         if not valid_influence_rows:
             lines.append(
                 f"LOO influence {summary.source_kind}: n/a "
