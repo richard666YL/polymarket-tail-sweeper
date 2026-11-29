@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import unittest
 import xml.etree.ElementTree as ET
@@ -642,7 +643,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.45.0",
+                software_version="0.46.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [10, 60]},
             )
@@ -725,7 +726,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.45.0",
+                software_version="0.46.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [10, 60]},
             )
@@ -748,6 +749,42 @@ class WalkForwardTests(unittest.TestCase):
                 "Omitting official fold 4 gives max leave-one-fold-out "
                 "Spearman rho 1.000",
                 chart_text,
+            )
+            influence_path = Path(directory) / "walk_forward_influence.csv"
+            with influence_path.open(encoding="utf-8", newline="") as handle:
+                influence_rows = list(csv.DictReader(handle))
+            self.assertEqual(
+                influence_rows,
+                [
+                    {
+                        "source_kind": "official",
+                        "role": "min",
+                        "omitted_fold": "1",
+                        "loo_rho": "-0.5",
+                        "selection_margin": "0.06",
+                        "test_roi": "0.12",
+                        "test_markets": "1",
+                        "test_spent": "25",
+                        "test_start_ts": "1600",
+                        "test_end_ts": "1600",
+                        "test_start_utc": "1970-01-01T00:26:40Z",
+                        "test_end_utc": "1970-01-01T00:26:40Z",
+                    },
+                    {
+                        "source_kind": "official",
+                        "role": "max",
+                        "omitted_fold": "4",
+                        "loo_rho": "1.0",
+                        "selection_margin": "0.22",
+                        "test_roi": "0.16",
+                        "test_markets": "1",
+                        "test_spent": "25",
+                        "test_start_ts": "2500",
+                        "test_end_ts": "2500",
+                        "test_start_utc": "1970-01-01T00:41:40Z",
+                        "test_end_utc": "1970-01-01T00:41:40Z",
+                    },
+                ],
             )
 
     def test_train_size_sensitivity_aligns_out_of_sample_folds(self) -> None:
@@ -840,7 +877,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.45.0",
+                software_version="0.46.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -1075,7 +1112,7 @@ class WalkForwardTests(unittest.TestCase):
             _, _, chart = write_walk_forward_export(
                 run,
                 Path(directory),
-                software_version="0.45.0",
+                software_version="0.46.0",
                 database_digest="0" * 64,
                 parameters={"cutoffs": [60]},
             )
@@ -1097,38 +1134,38 @@ class WalkForwardTests(unittest.TestCase):
 
     def test_analysis_fingerprint_is_canonical_and_configuration_sensitive(self) -> None:
         first = analysis_fingerprint(
-            software_version="0.45.0",
+            software_version="0.46.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         reordered = analysis_fingerprint(
-            software_version="0.45.0",
+            software_version="0.46.0",
             database_digest="a" * 64,
             parameters={"cutoffs": [10, 60], "seed": 42},
             candidate_cutoffs=(10, 60),
         )
         changed_parameter = analysis_fingerprint(
-            software_version="0.45.0",
+            software_version="0.46.0",
             database_digest="a" * 64,
             parameters={"seed": 43, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_database = analysis_fingerprint(
-            software_version="0.45.0",
+            software_version="0.46.0",
             database_digest="b" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
         )
         changed_revision = analysis_fingerprint(
-            software_version="0.45.0",
+            software_version="0.46.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
             code_revision="c" * 40,
         )
         changed_artifact = analysis_fingerprint(
-            software_version="0.45.0",
+            software_version="0.46.0",
             database_digest="a" * 64,
             parameters={"seed": 42, "cutoffs": [10, 60]},
             candidate_cutoffs=(10, 60),
@@ -1160,7 +1197,7 @@ class WalkForwardTests(unittest.TestCase):
             manifest_path, folds_path, _ = write_walk_forward_export(
                 run,
                 root / "export",
-                software_version="0.45.0",
+                software_version="0.46.0",
                 database_digest=database_sha256(database),
                 parameters={"cutoffs": [60], "seed": 42},
                 code_revision="e" * 40,
@@ -1252,7 +1289,7 @@ class WalkForwardTests(unittest.TestCase):
             first_manifest, first_folds, first_chart = write_walk_forward_export(
                 run,
                 root / "first",
-                software_version="0.45.0",
+                software_version="0.46.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1260,7 +1297,7 @@ class WalkForwardTests(unittest.TestCase):
             second_manifest, second_folds, second_chart = write_walk_forward_export(
                 run,
                 root / "second",
-                software_version="0.45.0",
+                software_version="0.46.0",
                 database_digest=digest,
                 code_revision="d" * 40,
                 parameters=parameters,
@@ -1269,9 +1306,12 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_manifest.read_bytes(), second_manifest.read_bytes())
             self.assertEqual(first_folds.read_bytes(), second_folds.read_bytes())
             self.assertEqual(first_chart.read_bytes(), second_chart.read_bytes())
+            first_influence = first_manifest.parent / "walk_forward_influence.csv"
+            second_influence = second_manifest.parent / "walk_forward_influence.csv"
+            self.assertEqual(first_influence.read_bytes(), second_influence.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 32)
-            self.assertEqual(manifest["software_version"], "0.45.0")
+            self.assertEqual(manifest["schema_version"], 33)
+            self.assertEqual(manifest["software_version"], "0.46.0")
             self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
             self.assertEqual(len(digest), 64)
@@ -1280,7 +1320,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(
                 manifest["analysis_fingerprint"],
                 analysis_fingerprint(
-                    software_version="0.45.0",
+                    software_version="0.46.0",
                     database_digest=digest,
                     parameters=parameters,
                     candidate_cutoffs=(10, 60),
@@ -1411,11 +1451,16 @@ class WalkForwardTests(unittest.TestCase):
                 {
                     "chart": "walk_forward_oos.svg",
                     "folds": "walk_forward_folds.csv",
+                    "influence": "walk_forward_influence.csv",
                 },
             )
             self.assertEqual(
                 set(manifest["artifacts"]),
-                {"walk_forward_folds.csv", "walk_forward_oos.svg"},
+                {
+                    "walk_forward_folds.csv",
+                    "walk_forward_influence.csv",
+                    "walk_forward_oos.svg",
+                },
             )
             self.assertTrue(
                 all(
@@ -1435,6 +1480,12 @@ class WalkForwardTests(unittest.TestCase):
             self.assertIn("official,1,10,", folds_text)
             self.assertIn(",0.2,60,0.04,0.16,", folds_text)
             self.assertIn(",60,50,2,0.04", folds_text)
+            self.assertEqual(
+                first_influence.read_text(encoding="utf-8"),
+                "source_kind,role,omitted_fold,loo_rho,selection_margin,"
+                "test_roi,test_markets,test_spent,test_start_ts,test_end_ts,"
+                "test_start_utc,test_end_utc\n",
+            )
             chart_text = first_chart.read_text(encoding="utf-8")
             ET.fromstring(chart_text)
             self.assertIn("Cumulative OOS PnL", chart_text)

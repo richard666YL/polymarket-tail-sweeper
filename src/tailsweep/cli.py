@@ -294,7 +294,10 @@ def main() -> None:
                     "seed": args.seed,
                 },
             )
-            print(f"exported={manifest_path},{folds_path},{chart_path}")
+            influence_path = manifest_path.parent / "walk_forward_influence.csv"
+            print(
+                f"exported={manifest_path},{folds_path},{influence_path},{chart_path}"
+            )
 
 
 if __name__ == "__main__":

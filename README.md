@@ -217,8 +217,9 @@ tailsweep walk-forward --cutoffs 60,30,10 --latency-ms 250 \
 - `walk_forward_manifest.json` 记录软件版本、全部方法参数、输入数据库 SHA-256、complete-case 与内部时间轴覆盖、cutoff 选择稳定性、训练窗口敏感性、折间一致性、PnL 路径回撤及样本外汇总；
 - manifest 的 `analysis_fingerprint` 对 schema 版本、软件版本、Git 代码修订、输入数据库 SHA-256、完整参数、候选 cutoff 及派生文件摘要做规范化 JSON 后计算 SHA-256；参数字典顺序或输出目录不同不会改变它，任何受纳入字段变化都会产生新的 64 位十六进制标识，便于研究附录和结果表确认是否来自同一实验配置；
 - `walk_forward_folds.csv` 记录每折的训练/测试边界、冻结的 cutoff、训练期第二名与选择边际、样本外结果及可选固定基准结果；
+- `walk_forward_influence.csv` 按参考源和 `min/max` 角色记录 LOO 极值对应的被删除折号、重算 ρ、选择边际、OOS ROI、测试样本支持及 epoch/UTC 窗口；无有效重算时仅保留表头，不生成虚构记录；
 - `walk_forward_oos.svg` 上方画出各参考源的累计样本外 PnL 路径并标注最大回撤峰值、谷值、已观察恢复点及最差 ROI 测试折，下方以零轴展示每折按实际测试投入归一化的 OOS ROI；启用固定基准时还会显示同折空心方块、配对连线和差值 tooltip。实心点颜色表示仅由过去训练窗选出的 cutoff；自适应折级 tooltip 同时显示训练 ROI、第二名、选择边际、测试市场数、实际投入和 UTC 测试窗口，SVG 属性保留对应数值与 epoch 边界。SVG 不依赖额外绘图库，可直接用于研究附录；
-- manifest 的 `artifacts` 保存逐折 CSV 与 SVG 的 SHA-256；不写入原始盘口、参考价格、密钥、数据库路径或墙上时钟时间。相同数据库、代码与参数会生成字节一致的文件；
+- manifest 的 `artifacts` 保存逐折 CSV、影响折 CSV 与 SVG 的 SHA-256；不写入原始盘口、参考价格、密钥、数据库路径或墙上时钟时间。相同数据库、代码与参数会生成字节一致的文件；
 - `reports/` 默认被 Git 忽略，避免误提交派生结果或潜在敏感数据。正式复现时应停止采集或复制一个稳定数据库后再运行，防止导出期间输入变化。
 
 图中上方面板每个点是一个非重叠测试折的聚合 PnL，不是逐市场净值；折间连线只帮助观察结果的时间路径。下方面板是同一测试折的 `test_pnl / test_spent`，用于在投入规模不同时比较收益率，不是单笔市场收益分布；基准方块与自适应圆点使用完全相同的折级市场支持，但分别披露自身实际投入，因为成交量与费用可能令分母不同。UTC 窗口由既有 epoch 边界确定性格式化，只帮助定位时间制度，不补充或推断缺失市场。两个面板都不提供置信带，也不能证明趋势、折间独立性或盈利稳定性。若没有合格折，SVG 会明确显示空结果，不会生成示例曲线。
@@ -237,7 +238,7 @@ tailsweep verify-export reports/walk-forward-v1/walk_forward_manifest.json \
   --database data/research-snapshot.db
 ```
 
-成功时命令总会先验证同目录逐折 CSV 与 SVG 的 SHA-256，并打印 `artifacts=verified`、fingerprint 及数据库是 `verified` 还是 `not_checked`；文件缺失或被修改、schema 不支持、必要字段缺失、参数被修改、fingerprint 不匹配或数据库 SHA-256 不一致时返回失败。artifact 只能是 manifest 同目录下的普通文件名，符号链接和路径穿越会被拒绝。验证过程只读取 JSON、两份派生文件及可选数据库，不连接市场、不修改文件，也不需要采集或交易凭证。
+成功时命令总会先验证同目录逐折 CSV、影响折 CSV 与 SVG 的 SHA-256，并打印 `artifacts=verified`、fingerprint 及数据库是 `verified` 还是 `not_checked`；文件缺失或被修改、schema 不支持、必要字段缺失、参数被修改、fingerprint 不匹配或数据库 SHA-256 不一致时返回失败。artifact 只能是 manifest 同目录下的普通文件名，符号链接和路径穿越会被拒绝。验证过程只读取 JSON、三份派生文件及可选数据库，不连接市场、不修改文件，也不需要采集或交易凭证。
 
 `analysis_fingerprint` 是实验输入身份标识，不是 Git commit 签名、文件真实性证明或研究结果哈希。`code_revision=null` 时仍应在外部记录构建来源；`-dirty` 只能提示存在未提交内容，不能保存或恢复这些改动。正式引用应同时保留 manifest、对应 commit 和只读数据库快照。标识也不证明输入数据完整、方法正确或结果具有统计显著性。
 
