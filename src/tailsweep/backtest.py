@@ -143,6 +143,7 @@ class WalkForwardSummary:
     selection_margin_roi_loo_min_omitted_fold: int | None
     selection_margin_roi_loo_max: float | None
     selection_margin_roi_loo_max_omitted_fold: int | None
+    selection_margin_roi_loo_direction: str
     worst_fold: int
     worst_fold_roi: float
     roi_ci_low: float
@@ -509,6 +510,18 @@ def _leave_one_out_spearman(
     return correlations
 
 
+def _classify_loo_direction(
+    minimum: float | None, maximum: float | None
+) -> str:
+    if minimum is None or maximum is None:
+        return "indeterminate"
+    if minimum > 0:
+        return "stable_positive"
+    if maximum < 0:
+        return "stable_negative"
+    return "sign_sensitive"
+
+
 def run_walk_forward(
     results: list[Result],
     candidate_cutoffs: list[int],
@@ -865,6 +878,10 @@ def run_walk_forward(
                 ),
                 selection_margin_roi_loo_max_omitted_fold=(
                     margin_roi_loo_max[0] if margin_roi_loo_max is not None else None
+                ),
+                selection_margin_roi_loo_direction=_classify_loo_direction(
+                    margin_roi_loo_min[1] if margin_roi_loo_min is not None else None,
+                    margin_roi_loo_max[1] if margin_roi_loo_max is not None else None,
                 ),
                 worst_fold=worst_fold.fold,
                 worst_fold_roi=worst_fold.test_roi,
@@ -1389,7 +1406,8 @@ def format_walk_forward(run: WalkForwardRun) -> str:
             f"selection_margin_loo_range={margin_roi_loo_range} "
             f"(valid={summary.selection_margin_roi_loo_valid}/"
             f"{summary.selection_margin_roi_pairs}, "
-            f"omitted_folds={margin_roi_loo_omitted_folds}), "
+            f"omitted_folds={margin_roi_loo_omitted_folds}, "
+            f"direction={summary.selection_margin_roi_loo_direction}), "
             f"worst_fold={summary.worst_fold} "
             f"({summary.worst_fold_roi:.1%}), "
             f"max_drawdown={summary.max_drawdown:.2f} "
@@ -1417,6 +1435,12 @@ def format_walk_forward(run: WalkForwardRun) -> str:
         "diagnostic; its omitted fold IDs identify the observations producing each extreme, "
         "with the earliest fold used for exact ties. It is not a confidence interval or an "
         "independent validation sample."
+    )
+    lines.append(
+        "LOO direction labels: stable_positive means every valid re-estimate is strictly "
+        "positive; stable_negative means every valid re-estimate is strictly negative; "
+        "sign_sensitive means the range includes zero; indeterminate means no valid "
+        "re-estimate. These labels do not measure significance or predictive strength."
     )
     fold_lookup = {(row.source_kind, row.fold): row for row in run.folds}
     for summary in run.summaries:

@@ -39,6 +39,7 @@ FOLD_FIELDS = [
 INFLUENCE_FIELDS = [
     "source_kind",
     "role",
+    "loo_direction",
     "omitted_fold",
     "loo_rho",
     "selection_margin",
@@ -65,7 +66,7 @@ LOO_INFLUENCE_MARKERS = {
     "min": ("#B71C1C", "4 2", 9),
     "max": ("#1B5E20", "1 2", 12),
 }
-MANIFEST_SCHEMA_VERSION = 33
+MANIFEST_SCHEMA_VERSION = 34
 
 
 def file_sha256(path: Path) -> str:
@@ -874,7 +875,8 @@ def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:
             f"LOO={loo_range} "
             f"({summary.selection_margin_roi_loo_valid}/"
             f"{summary.selection_margin_roi_pairs}; "
-            f"min/max omit={loo_omitted_folds})"
+            f"min/max omit={loo_omitted_folds}; "
+            f"direction={summary.selection_margin_roi_loo_direction})"
         )
     if margin_summary_parts:
         lines.append(
@@ -1039,6 +1041,7 @@ def _write_walk_forward_influence(run: WalkForwardRun, path: Path) -> None:
                     {
                         "source_kind": summary.source_kind,
                         "role": role,
+                        "loo_direction": summary.selection_margin_roi_loo_direction,
                         "omitted_fold": fold_number,
                         "loo_rho": loo_rho,
                         "selection_margin": fold.selection_margin,
