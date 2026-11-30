@@ -283,6 +283,8 @@ tailsweep latency-sweep --cutoffs 60,30,10 --latencies-ms 0,250,500,1000 \
 
 报告另给出 `eligible_rate = eligible / candidates`，便于跨参考源和 cutoff 比较最终进入统计的候选比例；零候选时显示 `n/a`，不会把尚无观察误报为 0% 纳入率。每行满足 `candidates = eligible + 四类排除数`。尚未结算的市场不会进入候选数，因为其 PnL 无法定义。
 
+`partial_rate = partial_fills / eligible` 衡量已进入收益统计的模拟交易中，因可用 ask 深度不足而未完全使用目标 stake 的比例。零 eligible 时显示 `n/a`，不会伪造为 0%。该比例依赖预先指定的 stake、cutoff、延迟与 2 秒盘口等待窗口；它描述当前执行假设下的深度约束，不代表真实订单的成交概率，也不包含排队位置或市场冲击。
+
 为避免候选分母悄然忽略未结算记录，漏斗还报告数据库内 `stored` 市场总数及 `resolved_rate = candidates / stored`。同一轮各参考源和 cutoff 的该比例相同，但逐行保留便于导出终端结果后独立解读；零 stored 市场时显示 `n/a`。未结算市场不会被假定为输赢，也不会进入 PnL、ROI 或 bootstrap。
 
 这个漏斗用于暴露数据缺失造成的样本选择风险；结算率只覆盖已经写入数据库的市场，仍无法识别采集器停机期间完全未入库的周期。高结算率或高纳入率都不证明对全部真实市场完整。项目不对缺失样本进行插值，也不会把缺失市场假定为盈利或亏损。

@@ -172,9 +172,11 @@ class BacktestTests(unittest.TestCase):
             self.assertAlmostEqual(official.resolution_rate, 2 / 3)
             self.assertEqual(official.eligible, 1)
             self.assertEqual(official.eligible_rate, 0.5)
+            self.assertEqual(official.partial_fill_rate, 0.0)
             self.assertEqual(official.missing_book, 1)
             self.assertEqual(proxy.missing_opening_reference, 2)
             self.assertEqual(proxy.eligible_rate, 0.0)
+            self.assertIsNone(proxy.partial_fill_rate)
             self.assertEqual(
                 official.candidate_markets,
                 official.eligible
@@ -188,6 +190,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("partial_fills", quality_report)
             self.assertIn("eligible_rate", quality_report)
             self.assertIn("resolved_rate", quality_report)
+            self.assertIn("partial_rate", quality_report)
             self.assertIn("66.7%", quality_report)
             self.assertIn("50.0%", quality_report)
 
@@ -206,10 +209,32 @@ class BacktestTests(unittest.TestCase):
                         missing_book=0,
                         no_fill=0,
                         partial_fills=0,
+                        partial_fill_rate=None,
                     )
                 ]
             )
             self.assertIn("n/a", empty_quality_report)
+
+            partial_quality_report = format_eligibility_report(
+                [
+                    Eligibility(
+                        source_kind="official",
+                        cutoff=60,
+                        database_markets=2,
+                        candidate_markets=2,
+                        resolution_rate=1.0,
+                        eligible=2,
+                        eligible_rate=1.0,
+                        missing_opening_reference=0,
+                        missing_cutoff_reference=0,
+                        missing_book=0,
+                        no_fill=0,
+                        partial_fills=1,
+                        partial_fill_rate=0.5,
+                    )
+                ]
+            )
+            self.assertIn("50.0%", partial_quality_report)
 
             delayed = run_backtest_detailed(
                 path, [60], 25, execution_latency_ms=200

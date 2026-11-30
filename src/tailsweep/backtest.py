@@ -59,6 +59,7 @@ class Eligibility:
     missing_book: int
     no_fill: int
     partial_fills: int
+    partial_fill_rate: float | None
 
 
 @dataclass(frozen=True)
@@ -377,6 +378,11 @@ def run_backtest_detailed(
                 eligible_rate=(
                     counter["eligible"] / candidate_markets
                     if candidate_markets
+                    else None
+                ),
+                partial_fill_rate=(
+                    counter["partial_fills"] / counter["eligible"]
+                    if counter["eligible"]
                     else None
                 ),
                 **counter,
@@ -1292,7 +1298,7 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
         (
             "data_quality source  cutoff  stored  candidates  resolved_rate  eligible  "
             "eligible_rate  missing_open  missing_cutoff  missing_book  no_fill  "
-            "partial_fills"
+            "partial_fills  partial_rate"
         )
     ]
     for row in rows:
@@ -1306,6 +1312,11 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
             if row.eligible_rate is not None
             else f"{'n/a':>13}"
         )
+        partial_fill_rate = (
+            f"{row.partial_fill_rate:>12.1%}"
+            if row.partial_fill_rate is not None
+            else f"{'n/a':>12}"
+        )
         lines.append(
             f"data_quality {row.source_kind:<8} {row.cutoff:>4}s  "
             f"{row.database_markets:>6}  {row.candidate_markets:>10}  "
@@ -1313,7 +1324,7 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
             f"{eligible_rate}  "
             f"{row.missing_opening_reference:>12}  "
             f"{row.missing_cutoff_reference:>14}  {row.missing_book:>12}  "
-            f"{row.no_fill:>7}  {row.partial_fills:>13}"
+            f"{row.no_fill:>7}  {row.partial_fills:>13}  {partial_fill_rate}"
         )
     return "\n".join(lines)
 
