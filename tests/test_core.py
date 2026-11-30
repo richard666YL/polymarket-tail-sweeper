@@ -143,6 +143,18 @@ class BacktestTests(unittest.TestCase):
             store.upsert_market(missing_book_market, 1_600_000)
             store.add_reference(1_600_000, "chainlink_twap_60s", 100, True)
             store.add_reference(1_840_000, "chainlink_twap_60s", 101, True)
+            unresolved_market = Market(
+                event_slug="btc-updown-5m-1900",
+                market_id="3",
+                condition_id="0x3",
+                start_ts=1900,
+                end_ts=2200,
+                up_token="up-3",
+                down_token="down-3",
+                description="unresolved coverage test",
+                resolved_outcome=None,
+            )
+            store.upsert_market(unresolved_market, 1_900_000)
             store.close()
 
             results = run_backtest(path, [60], 25)
@@ -156,6 +168,8 @@ class BacktestTests(unittest.TestCase):
             )
             proxy = next(row for row in detailed.eligibility if row.source_kind == "proxy")
             self.assertEqual(official.candidate_markets, 2)
+            self.assertEqual(official.database_markets, 3)
+            self.assertAlmostEqual(official.resolution_rate, 2 / 3)
             self.assertEqual(official.eligible, 1)
             self.assertEqual(official.eligible_rate, 0.5)
             self.assertEqual(official.missing_book, 1)
@@ -173,6 +187,8 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("missing_book", quality_report)
             self.assertIn("partial_fills", quality_report)
             self.assertIn("eligible_rate", quality_report)
+            self.assertIn("resolved_rate", quality_report)
+            self.assertIn("66.7%", quality_report)
             self.assertIn("50.0%", quality_report)
 
             empty_quality_report = format_eligibility_report(
@@ -180,7 +196,9 @@ class BacktestTests(unittest.TestCase):
                     Eligibility(
                         source_kind="official",
                         cutoff=60,
+                        database_markets=0,
                         candidate_markets=0,
+                        resolution_rate=None,
                         eligible=0,
                         eligible_rate=None,
                         missing_opening_reference=0,

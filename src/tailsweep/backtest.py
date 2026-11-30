@@ -49,7 +49,9 @@ class Summary:
 class Eligibility:
     source_kind: str
     cutoff: int
+    database_markets: int
     candidate_markets: int
+    resolution_rate: float | None
     eligible: int
     eligible_rate: float | None
     missing_opening_reference: int
@@ -282,6 +284,7 @@ def run_backtest_detailed(
     results: list[Result] = []
     counters: dict[tuple[str, int], dict[str, int]] = {}
     try:
+        database_markets = db.execute("SELECT COUNT(*) FROM markets").fetchone()[0]
         markets = db.execute(
             "SELECT * FROM markets WHERE resolved_outcome IN ('Up','Down') ORDER BY start_ts"
         ).fetchall()
@@ -365,6 +368,12 @@ def run_backtest_detailed(
             Eligibility(
                 source_kind=source,
                 cutoff=cutoff,
+                database_markets=database_markets,
+                resolution_rate=(
+                    candidate_markets / database_markets
+                    if database_markets
+                    else None
+                ),
                 eligible_rate=(
                     counter["eligible"] / candidate_markets
                     if candidate_markets
@@ -1281,11 +1290,17 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
     """Show why resolved market/source/cutoff opportunities were excluded."""
     lines = [
         (
-            "data_quality source  cutoff  candidates  eligible  eligible_rate  "
-            "missing_open  missing_cutoff  missing_book  no_fill  partial_fills"
+            "data_quality source  cutoff  stored  candidates  resolved_rate  eligible  "
+            "eligible_rate  missing_open  missing_cutoff  missing_book  no_fill  "
+            "partial_fills"
         )
     ]
     for row in rows:
+        resolution_rate = (
+            f"{row.resolution_rate:>13.1%}"
+            if row.resolution_rate is not None
+            else f"{'n/a':>13}"
+        )
         eligible_rate = (
             f"{row.eligible_rate:>13.1%}"
             if row.eligible_rate is not None
@@ -1293,7 +1308,8 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
         )
         lines.append(
             f"data_quality {row.source_kind:<8} {row.cutoff:>4}s  "
-            f"{row.candidate_markets:>10}  {row.eligible:>8}  "
+            f"{row.database_markets:>6}  {row.candidate_markets:>10}  "
+            f"{resolution_rate}  {row.eligible:>8}  "
             f"{eligible_rate}  "
             f"{row.missing_opening_reference:>12}  "
             f"{row.missing_cutoff_reference:>14}  {row.missing_book:>12}  "
