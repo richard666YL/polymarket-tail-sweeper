@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tailsweep.backtest import (
+    Eligibility,
     Result,
     format_eligibility_report,
     format_latency_sweep,
@@ -156,8 +157,10 @@ class BacktestTests(unittest.TestCase):
             proxy = next(row for row in detailed.eligibility if row.source_kind == "proxy")
             self.assertEqual(official.candidate_markets, 2)
             self.assertEqual(official.eligible, 1)
+            self.assertEqual(official.eligible_rate, 0.5)
             self.assertEqual(official.missing_book, 1)
             self.assertEqual(proxy.missing_opening_reference, 2)
+            self.assertEqual(proxy.eligible_rate, 0.0)
             self.assertEqual(
                 official.candidate_markets,
                 official.eligible
@@ -169,6 +172,26 @@ class BacktestTests(unittest.TestCase):
             quality_report = format_eligibility_report(detailed.eligibility)
             self.assertIn("missing_book", quality_report)
             self.assertIn("partial_fills", quality_report)
+            self.assertIn("eligible_rate", quality_report)
+            self.assertIn("50.0%", quality_report)
+
+            empty_quality_report = format_eligibility_report(
+                [
+                    Eligibility(
+                        source_kind="official",
+                        cutoff=60,
+                        candidate_markets=0,
+                        eligible=0,
+                        eligible_rate=None,
+                        missing_opening_reference=0,
+                        missing_cutoff_reference=0,
+                        missing_book=0,
+                        no_fill=0,
+                        partial_fills=0,
+                    )
+                ]
+            )
+            self.assertIn("n/a", empty_quality_report)
 
             delayed = run_backtest_detailed(
                 path, [60], 25, execution_latency_ms=200

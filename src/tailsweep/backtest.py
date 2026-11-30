@@ -51,6 +51,7 @@ class Eligibility:
     cutoff: int
     candidate_markets: int
     eligible: int
+    eligible_rate: float | None
     missing_opening_reference: int
     missing_cutoff_reference: int
     missing_book: int
@@ -356,10 +357,22 @@ def run_backtest_detailed(
                         counter["partial_fills"] += 1
     finally:
         db.close()
-    eligibility = [
-        Eligibility(source_kind=source, cutoff=cutoff, **counters[(source, cutoff)])
-        for source, cutoff in sorted(counters)
-    ]
+    eligibility = []
+    for source, cutoff in sorted(counters):
+        counter = counters[(source, cutoff)]
+        candidate_markets = counter["candidate_markets"]
+        eligibility.append(
+            Eligibility(
+                source_kind=source,
+                cutoff=cutoff,
+                eligible_rate=(
+                    counter["eligible"] / candidate_markets
+                    if candidate_markets
+                    else None
+                ),
+                **counter,
+            )
+        )
     return BacktestRun(results=results, eligibility=eligibility)
 
 
@@ -1268,14 +1281,20 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
     """Show why resolved market/source/cutoff opportunities were excluded."""
     lines = [
         (
-            "data_quality source  cutoff  candidates  eligible  missing_open  "
-            "missing_cutoff  missing_book  no_fill  partial_fills"
+            "data_quality source  cutoff  candidates  eligible  eligible_rate  "
+            "missing_open  missing_cutoff  missing_book  no_fill  partial_fills"
         )
     ]
     for row in rows:
+        eligible_rate = (
+            f"{row.eligible_rate:>13.1%}"
+            if row.eligible_rate is not None
+            else f"{'n/a':>13}"
+        )
         lines.append(
             f"data_quality {row.source_kind:<8} {row.cutoff:>4}s  "
             f"{row.candidate_markets:>10}  {row.eligible:>8}  "
+            f"{eligible_rate}  "
             f"{row.missing_opening_reference:>12}  "
             f"{row.missing_cutoff_reference:>14}  {row.missing_book:>12}  "
             f"{row.no_fill:>7}  {row.partial_fills:>13}"
