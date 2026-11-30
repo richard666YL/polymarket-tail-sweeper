@@ -200,6 +200,13 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual([row.latency_ms for row in official_sweep], [0, 200])
             self.assertTrue(all(row.common_markets == 1 for row in official_sweep))
             self.assertTrue(all(row.eligible_at_latency == 1 for row in official_sweep))
+            self.assertTrue(
+                all(row.common_retention_rate == 1.0 for row in official_sweep)
+            )
+            proxy_sweep = [row for row in sweep if row.source_kind == "proxy"]
+            self.assertTrue(
+                all(row.common_retention_rate is None for row in proxy_sweep)
+            )
             self.assertGreater(official_sweep[0].roi, official_sweep[1].roi)
             self.assertEqual(official_sweep[0].roi_delta, 0)
             self.assertLess(official_sweep[1].roi_delta, 0)
@@ -211,6 +218,9 @@ class BacktestTests(unittest.TestCase):
             )
             sweep_report = format_latency_sweep(sweep)
             self.assertIn("common_roi", sweep_report)
+            self.assertIn("retained", sweep_report)
+            self.assertIn("100.0%", sweep_report)
+            self.assertIn("retained=common/eligible", sweep_report)
             self.assertIn("delta_95%_ci", sweep_report)
             self.assertIn("Common support", sweep_report)
             self.assertIn("Exploratory warning", sweep_report)

@@ -71,6 +71,7 @@ class LatencySweepRow:
     latency_ms: int
     eligible_at_latency: int
     common_markets: int
+    common_retention_rate: float | None
     spent: float
     pnl: float
     roi: float | None
@@ -429,6 +430,7 @@ def run_latency_sweep(
             baseline_roi = baseline_pnl / baseline_spent if baseline_spent else None
             for latency in latencies:
                 common_results = [by_latency[latency][slug] for slug in ordered_slugs]
+                eligible_at_latency = len(by_latency[latency])
                 spent = sum(result.spent for result in common_results)
                 pnl = sum(result.pnl for result in common_results)
                 roi = pnl / spent if spent else None
@@ -448,8 +450,13 @@ def run_latency_sweep(
                         source_kind=source,
                         cutoff=cutoff,
                         latency_ms=latency,
-                        eligible_at_latency=len(by_latency[latency]),
+                        eligible_at_latency=eligible_at_latency,
                         common_markets=len(common_slugs),
+                        common_retention_rate=(
+                            len(common_slugs) / eligible_at_latency
+                            if eligible_at_latency
+                            else None
+                        ),
                         spent=spent,
                         pnl=pnl,
                         roi=roi,
@@ -1280,8 +1287,8 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
     """Format a paired common-support latency sensitivity table."""
     lines = [
         (
-            "source  cutoff  latency  eligible  common  common_pnl  common_roi  "
-            "delta_vs_base          delta_95%_ci"
+            "source  cutoff  latency  eligible  common  retained  common_pnl  "
+            "common_roi  delta_vs_base          delta_95%_ci"
         )
     ]
     for row in rows:
@@ -1294,14 +1301,19 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             if row.roi_delta_ci_low is not None and row.roi_delta_ci_high is not None
             else "[    n/a,     n/a]"
         )
+        retention = (
+            f"{row.common_retention_rate:>8.1%}"
+            if row.common_retention_rate is not None
+            else f"{'n/a':>8}"
+        )
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.latency_ms:>6}ms  "
             f"{row.eligible_at_latency:>8}  {row.common_markets:>6}  "
-            f"{row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}"
+            f"{retention}  {row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}"
         )
     lines.append(
         "Common support: PnL/ROI use only market slugs eligible at every requested latency; "
-        "eligible is scenario-specific."
+        "eligible is scenario-specific and retained=common/eligible (n/a when eligible=0)."
     )
     if any(0 < row.common_markets < 20 for row in rows):
         lines.append(
