@@ -71,6 +71,7 @@ class FillTests(unittest.TestCase):
         fill = simulate_buy([(0.40, 10), (0.50, 100)], stake=10)
         self.assertGreater(fill.shares, 10)
         self.assertLessEqual(fill.cost + fill.fee, 10.00001)
+        self.assertEqual(fill.best_price, 0.40)
         self.assertGreater(fill.average_price, 0.40)
 
     def test_marks_insufficient_depth(self) -> None:
@@ -161,6 +162,7 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(len(results), 1)
             self.assertTrue(results[0].won)
             self.assertGreater(results[0].pnl, 0)
+            self.assertEqual(results[0].slippage_bps, 0.0)
 
             detailed = run_backtest_detailed(path, [60], 25)
             official = next(
@@ -325,7 +327,14 @@ class BacktestTests(unittest.TestCase):
 
 class StatisticalReportTests(unittest.TestCase):
     @staticmethod
-    def _result(slug: str, pnl: float, won: bool) -> Result:
+    def _result(
+        slug: str,
+        pnl: float,
+        won: bool,
+        *,
+        shares: float | None = None,
+        slippage_bps: float = 0.0,
+    ) -> Result:
         return Result(
             slug=slug,
             market_start_ts=0,
@@ -333,10 +342,11 @@ class StatisticalReportTests(unittest.TestCase):
             source_kind="official",
             side="Up",
             won=won,
-            shares=25 + pnl,
+            shares=25 + pnl if shares is None else shares,
             spent=25,
             pnl=pnl,
             average_price=0.5,
+            slippage_bps=slippage_bps,
             fully_filled=True,
             execution_latency_ms=0,
         )
@@ -350,6 +360,16 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertAlmostEqual(first.roi, 0.10)
         self.assertLessEqual(first.roi_ci_low, first.roi)
         self.assertGreaterEqual(first.roi_ci_high, first.roi)
+
+        slippage_summary = summarize_results(
+            [
+                self._result("a", 1, True, shares=10, slippage_bps=10),
+                self._result("b", 1, True, shares=30, slippage_bps=30),
+            ],
+            bootstrap_samples=100,
+            seed=42,
+        )[0]
+        self.assertEqual(slippage_summary.share_weighted_slippage_bps, 25.0)
 
         blocked = summarize_results(
             results, bootstrap_samples=100, bootstrap_block_size=2, seed=42
@@ -366,6 +386,8 @@ class StatisticalReportTests(unittest.TestCase):
         )
 
         self.assertIn("roi_95%_ci", report)
+        self.assertIn("slippage_bps", report)
+        self.assertIn("excludes taker fees", report)
         self.assertIn("Exploratory warning", report)
         self.assertIn("samples=100", report)
         self.assertIn("seed=42", report)
@@ -396,6 +418,7 @@ class WalkForwardTests(unittest.TestCase):
             spent=25,
             pnl=pnl,
             average_price=0.5,
+            slippage_bps=0.0,
             fully_filled=True,
             execution_latency_ms=0,
         )

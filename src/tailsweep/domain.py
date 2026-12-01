@@ -24,6 +24,8 @@ class Fill:
     shares: float
     cost: float
     fee: float
+    best_price: float
     average_price: float
     worst_price: float
     fully_filled: bool
+

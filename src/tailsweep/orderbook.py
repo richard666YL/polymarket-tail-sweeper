@@ -18,6 +18,7 @@ def simulate_buy(asks: Iterable[tuple[float, float]], stake: float, fee_rate: fl
         raise ValueError("stake must be positive")
     remaining = stake
     total_shares = total_cost = total_fee = 0.0
+    best = 0.0
     worst = 0.0
     for price, available_shares in sorted(asks, key=lambda x: x[0]):
         if not 0 < price < 1 or available_shares <= 0:
@@ -27,9 +28,10 @@ def simulate_buy(asks: Iterable[tuple[float, float]], stake: float, fee_rate: fl
         shares = min(available_shares, remaining / all_in_per_share)
         if shares <= 0:
             break
+        if best == 0.0:
+            best = price
         cost = shares * price
         fee = taker_fee(shares, price, fee_rate)
-        # Rounding can put the final level a few micro-USDC over budget.
         if cost + fee > remaining + 1e-9:
             shares = max(0.0, (remaining - 0.000005) / all_in_per_share)
             cost = shares * price
@@ -46,7 +48,9 @@ def simulate_buy(asks: Iterable[tuple[float, float]], stake: float, fee_rate: fl
         shares=total_shares,
         cost=total_cost,
         fee=total_fee,
+        best_price=best,
         average_price=average,
         worst_price=worst,
         fully_filled=remaining <= max(0.00001, stake * 1e-6),
     )
+
