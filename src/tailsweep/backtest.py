@@ -29,6 +29,7 @@ class Result:
     pnl: float
     average_price: float
     slippage_bps: float
+    fee_bps: float
     fully_filled: bool
     execution_latency_ms: int
 
@@ -43,6 +44,7 @@ class Summary:
     pnl: float
     roi: float
     share_weighted_slippage_bps: float
+    cost_weighted_fee_bps: float
     roi_ci_low: float
     roi_ci_high: float
 
@@ -360,6 +362,7 @@ def run_backtest_detailed(
                             slippage_bps=(
                                 (fill.average_price / fill.best_price - 1) * 10_000
                             ),
+                            fee_bps=fill.fee / fill.cost * 10_000,
                             fully_filled=fill.fully_filled,
                             execution_latency_ms=execution_latency_ms,
                         )
@@ -1239,6 +1242,7 @@ def summarize_results(
         spent = sum(row.spent for row in rows)
         pnl = sum(row.pnl for row in rows)
         total_shares = sum(row.shares for row in rows)
+        total_cost = sum(row.average_price * row.shares for row in rows)
         low, high = _bootstrap_roi(
             rows,
             samples=bootstrap_samples,
@@ -1257,6 +1261,13 @@ def summarize_results(
                 roi=pnl / spent,
                 share_weighted_slippage_bps=(
                     sum(row.slippage_bps * row.shares for row in rows) / total_shares
+                ),
+                cost_weighted_fee_bps=(
+                    sum(
+                        row.fee_bps * row.average_price * row.shares
+                        for row in rows
+                    )
+                    / total_cost
                 ),
                 roi_ci_low=low,
                 roi_ci_high=high,
@@ -1282,13 +1293,14 @@ def format_report(
         seed=seed,
     )
     lines = [
-        "source  cutoff  trades  win_rate  pnl_usdc      roi  slippage_bps       roi_95%_ci"
+        "source  cutoff  trades  win_rate  pnl_usdc      roi  slippage_bps  fee_bps       roi_95%_ci"
     ]
     for row in summaries:
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.trades:>6}  "
             f"{row.wins / row.trades:>8.1%}  {row.pnl:>8.2f}  {row.roi:>7.1%}  "
             f"{row.share_weighted_slippage_bps:>12.1f}  "
+            f"{row.cost_weighted_fee_bps:>7.1f}  "
             f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
         )
     if any(row.trades < 20 for row in summaries):
@@ -1314,6 +1326,10 @@ def format_report(
     lines.append(
         "Slippage: share-weighted mean of 10,000 * (average fill price / best valid "
         "ask - 1); excludes taker fees."
+    )
+    lines.append(
+        "Fee burden: fill-cost-weighted mean of 10,000 * taker fee / fill notional; "
+        "reported separately from slippage."
     )
     return "\n".join(lines)
 

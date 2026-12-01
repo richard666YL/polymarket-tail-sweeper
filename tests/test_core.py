@@ -163,6 +163,7 @@ class BacktestTests(unittest.TestCase):
             self.assertTrue(results[0].won)
             self.assertGreater(results[0].pnl, 0)
             self.assertEqual(results[0].slippage_bps, 0.0)
+            self.assertAlmostEqual(results[0].fee_bps, 210.0, places=2)
 
             detailed = run_backtest_detailed(path, [60], 25)
             official = next(
@@ -334,6 +335,7 @@ class StatisticalReportTests(unittest.TestCase):
         *,
         shares: float | None = None,
         slippage_bps: float = 0.0,
+        fee_bps: float = 0.0,
     ) -> Result:
         return Result(
             slug=slug,
@@ -347,6 +349,7 @@ class StatisticalReportTests(unittest.TestCase):
             pnl=pnl,
             average_price=0.5,
             slippage_bps=slippage_bps,
+            fee_bps=fee_bps,
             fully_filled=True,
             execution_latency_ms=0,
         )
@@ -363,13 +366,18 @@ class StatisticalReportTests(unittest.TestCase):
 
         slippage_summary = summarize_results(
             [
-                self._result("a", 1, True, shares=10, slippage_bps=10),
-                self._result("b", 1, True, shares=30, slippage_bps=30),
+                self._result(
+                    "a", 1, True, shares=10, slippage_bps=10, fee_bps=100
+                ),
+                self._result(
+                    "b", 1, True, shares=30, slippage_bps=30, fee_bps=300
+                ),
             ],
             bootstrap_samples=100,
             seed=42,
         )[0]
         self.assertEqual(slippage_summary.share_weighted_slippage_bps, 25.0)
+        self.assertEqual(slippage_summary.cost_weighted_fee_bps, 250.0)
 
         blocked = summarize_results(
             results, bootstrap_samples=100, bootstrap_block_size=2, seed=42
@@ -387,7 +395,9 @@ class StatisticalReportTests(unittest.TestCase):
 
         self.assertIn("roi_95%_ci", report)
         self.assertIn("slippage_bps", report)
+        self.assertIn("fee_bps", report)
         self.assertIn("excludes taker fees", report)
+        self.assertIn("reported separately from slippage", report)
         self.assertIn("Exploratory warning", report)
         self.assertIn("samples=100", report)
         self.assertIn("seed=42", report)
@@ -419,6 +429,7 @@ class WalkForwardTests(unittest.TestCase):
             pnl=pnl,
             average_price=0.5,
             slippage_bps=0.0,
+            fee_bps=0.0,
             fully_filled=True,
             execution_latency_ms=0,
         )
