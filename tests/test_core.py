@@ -173,10 +173,12 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(official.eligible, 1)
             self.assertEqual(official.eligible_rate, 0.5)
             self.assertEqual(official.partial_fill_rate, 0.0)
+            self.assertAlmostEqual(official.mean_stake_utilization, 1.0, places=6)
             self.assertEqual(official.missing_book, 1)
             self.assertEqual(proxy.missing_opening_reference, 2)
             self.assertEqual(proxy.eligible_rate, 0.0)
             self.assertIsNone(proxy.partial_fill_rate)
+            self.assertIsNone(proxy.mean_stake_utilization)
             self.assertEqual(
                 official.candidate_markets,
                 official.eligible
@@ -191,6 +193,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("eligible_rate", quality_report)
             self.assertIn("resolved_rate", quality_report)
             self.assertIn("partial_rate", quality_report)
+            self.assertIn("mean_stake_use", quality_report)
             self.assertIn("66.7%", quality_report)
             self.assertIn("50.0%", quality_report)
 
@@ -210,6 +213,7 @@ class BacktestTests(unittest.TestCase):
                         no_fill=0,
                         partial_fills=0,
                         partial_fill_rate=None,
+                        mean_stake_utilization=None,
                     )
                 ]
             )
@@ -231,10 +235,12 @@ class BacktestTests(unittest.TestCase):
                         no_fill=0,
                         partial_fills=1,
                         partial_fill_rate=0.5,
+                        mean_stake_utilization=0.75,
                     )
                 ]
             )
             self.assertIn("50.0%", partial_quality_report)
+            self.assertIn("75.0%", partial_quality_report)
 
             delayed = run_backtest_detailed(
                 path, [60], 25, execution_latency_ms=200

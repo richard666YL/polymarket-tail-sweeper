@@ -60,6 +60,7 @@ class Eligibility:
     no_fill: int
     partial_fills: int
     partial_fill_rate: float | None
+    mean_stake_utilization: float | None
 
 
 @dataclass(frozen=True)
@@ -284,6 +285,7 @@ def run_backtest_detailed(
     db.row_factory = sqlite3.Row
     results: list[Result] = []
     counters: dict[tuple[str, int], dict[str, int]] = {}
+    stake_utilization_sums: dict[tuple[str, int], float] = {}
     try:
         database_markets = db.execute("SELECT COUNT(*) FROM markets").fetchone()[0]
         markets = db.execute(
@@ -300,6 +302,7 @@ def run_backtest_detailed(
                     "no_fill": 0,
                     "partial_fills": 0,
                 }
+                stake_utilization_sums[(source, cutoff)] = 0.0
         for market in markets:
             for official in (1, 0):
                 source = "official" if official else "proxy"
@@ -357,6 +360,7 @@ def run_backtest_detailed(
                         )
                     )
                     counter["eligible"] += 1
+                    stake_utilization_sums[(source, cutoff)] += spent / stake
                     if not fill.fully_filled:
                         counter["partial_fills"] += 1
     finally:
@@ -382,6 +386,11 @@ def run_backtest_detailed(
                 ),
                 partial_fill_rate=(
                     counter["partial_fills"] / counter["eligible"]
+                    if counter["eligible"]
+                    else None
+                ),
+                mean_stake_utilization=(
+                    stake_utilization_sums[(source, cutoff)] / counter["eligible"]
                     if counter["eligible"]
                     else None
                 ),
@@ -1298,7 +1307,7 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
         (
             "data_quality source  cutoff  stored  candidates  resolved_rate  eligible  "
             "eligible_rate  missing_open  missing_cutoff  missing_book  no_fill  "
-            "partial_fills  partial_rate"
+            "partial_fills  partial_rate  mean_stake_use"
         )
     ]
     for row in rows:
@@ -1317,6 +1326,11 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
             if row.partial_fill_rate is not None
             else f"{'n/a':>12}"
         )
+        mean_stake_utilization = (
+            f"{row.mean_stake_utilization:>14.1%}"
+            if row.mean_stake_utilization is not None
+            else f"{'n/a':>14}"
+        )
         lines.append(
             f"data_quality {row.source_kind:<8} {row.cutoff:>4}s  "
             f"{row.database_markets:>6}  {row.candidate_markets:>10}  "
@@ -1324,7 +1338,8 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
             f"{eligible_rate}  "
             f"{row.missing_opening_reference:>12}  "
             f"{row.missing_cutoff_reference:>14}  {row.missing_book:>12}  "
-            f"{row.no_fill:>7}  {row.partial_fills:>13}  {partial_fill_rate}"
+            f"{row.no_fill:>7}  {row.partial_fills:>13}  {partial_fill_rate}  "
+            f"{mean_stake_utilization}"
         )
     return "\n".join(lines)
 
