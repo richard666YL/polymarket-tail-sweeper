@@ -334,6 +334,7 @@ class StatisticalReportTests(unittest.TestCase):
         won: bool,
         *,
         shares: float | None = None,
+        spent: float = 25,
         slippage_bps: float = 0.0,
         fee_bps: float = 0.0,
     ) -> Result:
@@ -345,7 +346,7 @@ class StatisticalReportTests(unittest.TestCase):
             side="Up",
             won=won,
             shares=25 + pnl if shares is None else shares,
-            spent=25,
+            spent=spent,
             pnl=pnl,
             average_price=0.5,
             slippage_bps=slippage_bps,
@@ -379,6 +380,22 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertEqual(slippage_summary.share_weighted_slippage_bps, 25.0)
         self.assertEqual(slippage_summary.cost_weighted_fee_bps, 250.0)
 
+        hurdle_summary = summarize_results(
+            [
+                self._result("a", 6, True, shares=10, spent=4),
+                self._result("b", -12, False, shares=30, spent=12),
+            ],
+            bootstrap_samples=100,
+            seed=42,
+        )[0]
+        self.assertEqual(hurdle_summary.share_weighted_hit_rate, 0.25)
+        self.assertEqual(hurdle_summary.break_even_hit_rate, 0.40)
+        self.assertAlmostEqual(
+            hurdle_summary.share_weighted_hit_rate
+            - hurdle_summary.break_even_hit_rate,
+            hurdle_summary.pnl / 40,
+        )
+
         blocked = summarize_results(
             results, bootstrap_samples=100, bootstrap_block_size=2, seed=42
         )[0]
@@ -396,8 +413,11 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("roi_95%_ci", report)
         self.assertIn("slippage_bps", report)
         self.assertIn("fee_bps", report)
+        self.assertIn("share_hit", report)
+        self.assertIn("break_even", report)
         self.assertIn("excludes taker fees", report)
         self.assertIn("reported separately from slippage", report)
+        self.assertIn("weights realized outcomes by filled shares", report)
         self.assertIn("Exploratory warning", report)
         self.assertIn("samples=100", report)
         self.assertIn("seed=42", report)

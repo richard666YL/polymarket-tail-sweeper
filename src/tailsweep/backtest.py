@@ -43,6 +43,8 @@ class Summary:
     spent: float
     pnl: float
     roi: float
+    share_weighted_hit_rate: float
+    break_even_hit_rate: float
     share_weighted_slippage_bps: float
     cost_weighted_fee_bps: float
     roi_ci_low: float
@@ -1259,6 +1261,10 @@ def summarize_results(
                 spent=spent,
                 pnl=pnl,
                 roi=pnl / spent,
+                share_weighted_hit_rate=(
+                    sum(row.shares for row in rows if row.won) / total_shares
+                ),
+                break_even_hit_rate=spent / total_shares,
                 share_weighted_slippage_bps=(
                     sum(row.slippage_bps * row.shares for row in rows) / total_shares
                 ),
@@ -1293,12 +1299,18 @@ def format_report(
         seed=seed,
     )
     lines = [
-        "source  cutoff  trades  win_rate  pnl_usdc      roi  slippage_bps  fee_bps       roi_95%_ci"
+        (
+            "source  cutoff  trades  win_rate  share_hit  break_even  "
+            "pnl_usdc      roi  slippage_bps  fee_bps       roi_95%_ci"
+        )
     ]
     for row in summaries:
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.trades:>6}  "
-            f"{row.wins / row.trades:>8.1%}  {row.pnl:>8.2f}  {row.roi:>7.1%}  "
+            f"{row.wins / row.trades:>8.1%}  "
+            f"{row.share_weighted_hit_rate:>9.1%}  "
+            f"{row.break_even_hit_rate:>10.1%}  "
+            f"{row.pnl:>8.2f}  {row.roi:>7.1%}  "
             f"{row.share_weighted_slippage_bps:>12.1f}  "
             f"{row.cost_weighted_fee_bps:>7.1f}  "
             f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
@@ -1330,6 +1342,10 @@ def format_report(
     lines.append(
         "Fee burden: fill-cost-weighted mean of 10,000 * taker fee / fill notional; "
         "reported separately from slippage."
+    )
+    lines.append(
+        "Hit-rate hurdle: share_hit weights realized outcomes by filled shares; "
+        "break_even is total spend including fees divided by total shares."
     )
     return "\n".join(lines)
 
