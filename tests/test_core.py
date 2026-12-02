@@ -164,6 +164,7 @@ class BacktestTests(unittest.TestCase):
             self.assertGreater(results[0].pnl, 0)
             self.assertEqual(results[0].slippage_bps, 0.0)
             self.assertAlmostEqual(results[0].fee_bps, 210.0, places=2)
+            self.assertEqual(results[0].book_wait_ms, 0)
 
             detailed = run_backtest_detailed(path, [60], 25)
             official = next(
@@ -251,6 +252,7 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(len(delayed.results), 1)
             self.assertAlmostEqual(delayed.results[0].average_price, 0.80)
             self.assertEqual(delayed.results[0].execution_latency_ms, 200)
+            self.assertEqual(delayed.results[0].book_wait_ms, 50)
 
             sweep = run_latency_sweep(
                 path,
@@ -337,6 +339,7 @@ class StatisticalReportTests(unittest.TestCase):
         spent: float = 25,
         slippage_bps: float = 0.0,
         fee_bps: float = 0.0,
+        book_wait_ms: int = 0,
     ) -> Result:
         return Result(
             slug=slug,
@@ -353,6 +356,7 @@ class StatisticalReportTests(unittest.TestCase):
             fee_bps=fee_bps,
             fully_filled=True,
             execution_latency_ms=0,
+            book_wait_ms=book_wait_ms,
         )
 
     def test_bootstrap_summary_is_reproducible_and_contains_point_estimate(self) -> None:
@@ -396,6 +400,19 @@ class StatisticalReportTests(unittest.TestCase):
             hurdle_summary.pnl / 40,
         )
 
+        wait_summary = summarize_results(
+            [
+                self._result("a", 1, True, book_wait_ms=0),
+                self._result("b", 1, True, book_wait_ms=100),
+                self._result("c", 1, True, book_wait_ms=300),
+                self._result("d", 1, True, book_wait_ms=900),
+            ],
+            bootstrap_samples=100,
+            seed=42,
+        )[0]
+        self.assertEqual(wait_summary.median_book_wait_ms, 200)
+        self.assertAlmostEqual(wait_summary.p95_book_wait_ms, 810)
+
         blocked = summarize_results(
             results, bootstrap_samples=100, bootstrap_block_size=2, seed=42
         )[0]
@@ -415,9 +432,12 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("fee_bps", report)
         self.assertIn("share_hit", report)
         self.assertIn("break_even", report)
+        self.assertIn("wait_p50", report)
+        self.assertIn("wait_p95", report)
         self.assertIn("excludes taker fees", report)
         self.assertIn("reported separately from slippage", report)
         self.assertIn("weights realized outcomes by filled shares", report)
+        self.assertIn("first observed book", report)
         self.assertIn("Exploratory warning", report)
         self.assertIn("samples=100", report)
         self.assertIn("seed=42", report)
@@ -452,6 +472,7 @@ class WalkForwardTests(unittest.TestCase):
             fee_bps=0.0,
             fully_filled=True,
             execution_latency_ms=0,
+            book_wait_ms=0,
         )
 
     def test_selects_cutoff_on_past_and_scores_future_fold(self) -> None:

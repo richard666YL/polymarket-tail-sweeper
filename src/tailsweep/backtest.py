@@ -32,6 +32,7 @@ class Result:
     fee_bps: float
     fully_filled: bool
     execution_latency_ms: int
+    book_wait_ms: int
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,8 @@ class Summary:
     roi: float
     share_weighted_hit_rate: float
     break_even_hit_rate: float
+    median_book_wait_ms: float
+    p95_book_wait_ms: float
     share_weighted_slippage_bps: float
     cost_weighted_fee_bps: float
     roi_ci_low: float
@@ -367,6 +370,7 @@ def run_backtest_detailed(
                             fee_bps=fill.fee / fill.cost * 10_000,
                             fully_filled=fill.fully_filled,
                             execution_latency_ms=execution_latency_ms,
+                            book_wait_ms=book["ts_ms"] - execution_ms,
                         )
                     )
                     counter["eligible"] += 1
@@ -1245,6 +1249,7 @@ def summarize_results(
         pnl = sum(row.pnl for row in rows)
         total_shares = sum(row.shares for row in rows)
         total_cost = sum(row.average_price * row.shares for row in rows)
+        book_waits = sorted(row.book_wait_ms for row in rows)
         low, high = _bootstrap_roi(
             rows,
             samples=bootstrap_samples,
@@ -1265,6 +1270,8 @@ def summarize_results(
                     sum(row.shares for row in rows if row.won) / total_shares
                 ),
                 break_even_hit_rate=spent / total_shares,
+                median_book_wait_ms=median(book_waits),
+                p95_book_wait_ms=_percentile(book_waits, 0.95),
                 share_weighted_slippage_bps=(
                     sum(row.slippage_bps * row.shares for row in rows) / total_shares
                 ),
@@ -1301,7 +1308,8 @@ def format_report(
     lines = [
         (
             "source  cutoff  trades  win_rate  share_hit  break_even  "
-            "pnl_usdc      roi  slippage_bps  fee_bps       roi_95%_ci"
+            "wait_p50  wait_p95  pnl_usdc      roi  slippage_bps  fee_bps       "
+            "roi_95%_ci"
         )
     ]
     for row in summaries:
@@ -1310,6 +1318,8 @@ def format_report(
             f"{row.wins / row.trades:>8.1%}  "
             f"{row.share_weighted_hit_rate:>9.1%}  "
             f"{row.break_even_hit_rate:>10.1%}  "
+            f"{row.median_book_wait_ms:>8.0f}  "
+            f"{row.p95_book_wait_ms:>8.0f}  "
             f"{row.pnl:>8.2f}  {row.roi:>7.1%}  "
             f"{row.share_weighted_slippage_bps:>12.1f}  "
             f"{row.cost_weighted_fee_bps:>7.1f}  "
@@ -1346,6 +1356,10 @@ def format_report(
     lines.append(
         "Hit-rate hurdle: share_hit weights realized outcomes by filled shares; "
         "break_even is total spend including fees divided by total shares."
+    )
+    lines.append(
+        "Book wait: milliseconds from the configured signal+latency target to the "
+        "first observed book; reports trade-level median and interpolated p95."
     )
     return "\n".join(lines)
 
