@@ -14,6 +14,8 @@ from .orderbook import simulate_buy
 
 MAX_EXECUTION_WAIT_MS = 2_000
 MAX_REFERENCE_AGE_MS = 5_000
+OPENING_REFERENCE_LOOKBACK_MS = 2_000
+OPENING_REFERENCE_LOOKAHEAD_MS = 5_000
 MARKET_INTERVAL_SECONDS = 300
 
 
@@ -35,6 +37,7 @@ class Result:
     execution_latency_ms: int
     book_wait_ms: int
     reference_age_ms: int
+    opening_reference_offset_ms: int
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,8 @@ class Summary:
     p95_book_wait_ms: float
     median_reference_age_ms: float
     p95_reference_age_ms: float
+    median_opening_reference_offset_ms: float
+    post_start_opening_rate: float
     share_weighted_slippage_bps: float
     cost_weighted_fee_bps: float
     roi_ci_low: float
@@ -281,7 +286,12 @@ def _opening_reference(db: sqlite3.Connection, start_ms: int, official: int) -> 
         WHERE is_official=? AND ts_ms BETWEEN ? AND ?
         ORDER BY ABS(ts_ms-?) LIMIT 1
         """,
-        (official, start_ms - 2_000, start_ms + 5_000, start_ms),
+        (
+            official,
+            start_ms - OPENING_REFERENCE_LOOKBACK_MS,
+            start_ms + OPENING_REFERENCE_LOOKAHEAD_MS,
+            start_ms,
+        ),
     ).fetchone()
 
 
@@ -376,6 +386,9 @@ def run_backtest_detailed(
                             execution_latency_ms=execution_latency_ms,
                             book_wait_ms=book["ts_ms"] - execution_ms,
                             reference_age_ms=target_ms - current["ts_ms"],
+                            opening_reference_offset_ms=(
+                                opening["ts_ms"] - market["start_ts"] * 1000
+                            ),
                         )
                     )
                     counter["eligible"] += 1
@@ -1256,6 +1269,9 @@ def summarize_results(
         total_cost = sum(row.average_price * row.shares for row in rows)
         book_waits = sorted(row.book_wait_ms for row in rows)
         reference_ages = sorted(row.reference_age_ms for row in rows)
+        opening_offsets = sorted(
+            row.opening_reference_offset_ms for row in rows
+        )
         low, high = _bootstrap_roi(
             rows,
             samples=bootstrap_samples,
@@ -1280,6 +1296,11 @@ def summarize_results(
                 p95_book_wait_ms=_percentile(book_waits, 0.95),
                 median_reference_age_ms=median(reference_ages),
                 p95_reference_age_ms=_percentile(reference_ages, 0.95),
+                median_opening_reference_offset_ms=median(opening_offsets),
+                post_start_opening_rate=(
+                    sum(offset > 0 for offset in opening_offsets)
+                    / len(opening_offsets)
+                ),
                 share_weighted_slippage_bps=(
                     sum(row.slippage_bps * row.shares for row in rows) / total_shares
                 ),
@@ -1316,8 +1337,8 @@ def format_report(
     lines = [
         (
             "source  cutoff  trades  win_rate  share_hit  break_even  "
-            "wait_p50  wait_p95  ref_p50  ref_p95  pnl_usdc      roi  "
-            "slippage_bps  fee_bps       roi_95%_ci"
+            "wait_p50  wait_p95  ref_p50  ref_p95  open_p50  open_post  "
+            "pnl_usdc      roi  slippage_bps  fee_bps       roi_95%_ci"
         )
     ]
     for row in summaries:
@@ -1330,6 +1351,8 @@ def format_report(
             f"{row.p95_book_wait_ms:>8.0f}  "
             f"{row.median_reference_age_ms:>7.0f}  "
             f"{row.p95_reference_age_ms:>7.0f}  "
+            f"{row.median_opening_reference_offset_ms:>8.0f}  "
+            f"{row.post_start_opening_rate:>9.1%}  "
             f"{row.pnl:>8.2f}  {row.roi:>7.1%}  "
             f"{row.share_weighted_slippage_bps:>12.1f}  "
             f"{row.cost_weighted_fee_bps:>7.1f}  "
@@ -1374,6 +1397,10 @@ def format_report(
     lines.append(
         "Reference age: milliseconds from the cutoff target back to the latest "
         f"available TWAP; median/p95, capped at {MAX_REFERENCE_AGE_MS} ms."
+    )
+    lines.append(
+        "Opening alignment: signed milliseconds from market start to the selected "
+        "opening reference; open_post is the share observed after market start."
     )
     return "\n".join(lines)
 

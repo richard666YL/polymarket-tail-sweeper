@@ -106,7 +106,7 @@ class BacktestTests(unittest.TestCase):
                 resolved_outcome="Up",
             )
             store.upsert_market(market, 1_000_000)
-            store.add_reference(1_000_000, "chainlink_twap_60s", 100, True)
+            store.add_reference(1_001_000, "chainlink_twap_60s", 100, True)
             store.add_reference(1_240_000, "chainlink_twap_60s", 101, True)
             store.add_books(
                 market,
@@ -166,6 +166,7 @@ class BacktestTests(unittest.TestCase):
             self.assertAlmostEqual(results[0].fee_bps, 210.0, places=2)
             self.assertEqual(results[0].book_wait_ms, 0)
             self.assertEqual(results[0].reference_age_ms, 0)
+            self.assertEqual(results[0].opening_reference_offset_ms, 1_000)
 
             detailed = run_backtest_detailed(path, [60], 25)
             official = next(
@@ -342,6 +343,7 @@ class StatisticalReportTests(unittest.TestCase):
         fee_bps: float = 0.0,
         book_wait_ms: int = 0,
         reference_age_ms: int = 0,
+        opening_reference_offset_ms: int = 0,
     ) -> Result:
         return Result(
             slug=slug,
@@ -360,6 +362,7 @@ class StatisticalReportTests(unittest.TestCase):
             execution_latency_ms=0,
             book_wait_ms=book_wait_ms,
             reference_age_ms=reference_age_ms,
+            opening_reference_offset_ms=opening_reference_offset_ms,
         )
 
     def test_bootstrap_summary_is_reproducible_and_contains_point_estimate(self) -> None:
@@ -429,6 +432,19 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertEqual(age_summary.median_reference_age_ms, 2_000)
         self.assertAlmostEqual(age_summary.p95_reference_age_ms, 4_700)
 
+        opening_summary = summarize_results(
+            [
+                self._result("a", 1, True, opening_reference_offset_ms=-1_000),
+                self._result("b", 1, True, opening_reference_offset_ms=0),
+                self._result("c", 1, True, opening_reference_offset_ms=1_000),
+                self._result("d", 1, True, opening_reference_offset_ms=5_000),
+            ],
+            bootstrap_samples=100,
+            seed=42,
+        )[0]
+        self.assertEqual(opening_summary.median_opening_reference_offset_ms, 500)
+        self.assertEqual(opening_summary.post_start_opening_rate, 0.5)
+
         blocked = summarize_results(
             results, bootstrap_samples=100, bootstrap_block_size=2, seed=42
         )[0]
@@ -452,11 +468,14 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("wait_p95", report)
         self.assertIn("ref_p50", report)
         self.assertIn("ref_p95", report)
+        self.assertIn("open_p50", report)
+        self.assertIn("open_post", report)
         self.assertIn("excludes taker fees", report)
         self.assertIn("reported separately from slippage", report)
         self.assertIn("weights realized outcomes by filled shares", report)
         self.assertIn("first observed book", report)
         self.assertIn("latest available TWAP", report)
+        self.assertIn("selected opening reference", report)
         self.assertIn("Exploratory warning", report)
         self.assertIn("samples=100", report)
         self.assertIn("seed=42", report)
@@ -493,6 +512,7 @@ class WalkForwardTests(unittest.TestCase):
             execution_latency_ms=0,
             book_wait_ms=0,
             reference_age_ms=0,
+            opening_reference_offset_ms=0,
         )
 
     def test_selects_cutoff_on_past_and_scores_future_fold(self) -> None:
