@@ -1,3 +1,3 @@
 """Polymarket BTC tail-market research toolkit."""
 
-__version__ = "0.61.0"
+__version__ = "0.62.0"

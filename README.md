@@ -78,6 +78,16 @@ CHAINLINK_API_KEY=...
 
 开盘锚点另报告 `open_p50`（`开盘参考时间戳 - 市场开始时间戳` 的中位数）与 `open_post`（偏移严格大于零的交易比例）。当前匹配窗口为开盘前 2 秒至开盘后 5 秒，并选择绝对时间差最小的观测；负值表示开盘前，正值表示开盘后。正偏移尤其会使代理价格含有开盘后的市场变化，必须披露并做敏感性分析；但官方源的发布时间语义可能不同，因此 `open_post` 是时间对齐警告，不是自动判定数据泄漏的显著性检验。
 
+可在查看结果前用 `--max-opening-offset-ms` 预先声明允许的最大偏移；例如 `0` 排除所有开盘后锚点，`1000` 最多允许晚 1 秒。该筛选会在普通回测、延迟扫描和 walk-forward 中一致应用；数据质量表用 `excluded_open` 报告被排除市场数，walk-forward 导出也保存阈值。默认不筛选，以保持既有结果可比：
+
+```bash
+tailsweep backtest --max-opening-offset-ms 0
+tailsweep latency-sweep --max-opening-offset-ms 0
+tailsweep walk-forward --max-opening-offset-ms 0
+```
+
+阈值应按数据采集设计预先指定并与默认结果并列报告，而不是观察 PnL 后选择。筛选只能减少明显的时间对齐风险；它不会校正开盘 TWAP 测量误差，也不能恢复完全缺失的市场。
+
 ## 统计不确定性与复现
 
 回测报告除点估计外，还给出 aggregate ROI 的 95% percentile bootstrap 置信区间。每次 bootstrap 以一笔完整交易为重采样单位，并保留该交易的 PnL 与投入金额，因此不同成交价格造成的投入差异会进入区间估计。默认使用 5,000 次重采样和固定随机种子 `1729`；报告会打印这两个参数。

@@ -73,6 +73,7 @@ class Eligibility:
     eligible: int
     eligible_rate: float | None
     missing_opening_reference: int
+    excluded_opening_offset: int
     missing_cutoff_reference: int
     missing_book: int
     no_fill: int
@@ -301,6 +302,7 @@ def run_backtest_detailed(
     stake: float,
     *,
     execution_latency_ms: int = 0,
+    max_opening_offset_ms: int | None = None,
 ) -> BacktestRun:
     if execution_latency_ms < 0:
         raise ValueError("execution_latency_ms must be non-negative")
@@ -320,6 +322,7 @@ def run_backtest_detailed(
                     "candidate_markets": len(markets),
                     "eligible": 0,
                     "missing_opening_reference": 0,
+                    "excluded_opening_offset": 0,
                     "missing_cutoff_reference": 0,
                     "missing_book": 0,
                     "no_fill": 0,
@@ -333,6 +336,14 @@ def run_backtest_detailed(
                 if opening is None:
                     for cutoff in cutoffs:
                         counters[(source, cutoff)]["missing_opening_reference"] += 1
+                    continue
+                opening_offset_ms = opening["ts_ms"] - market["start_ts"] * 1000
+                if (
+                    max_opening_offset_ms is not None
+                    and opening_offset_ms > max_opening_offset_ms
+                ):
+                    for cutoff in cutoffs:
+                        counters[(source, cutoff)]["excluded_opening_offset"] += 1
                     continue
                 for cutoff in cutoffs:
                     counter = counters[(source, cutoff)]
@@ -386,9 +397,7 @@ def run_backtest_detailed(
                             execution_latency_ms=execution_latency_ms,
                             book_wait_ms=book["ts_ms"] - execution_ms,
                             reference_age_ms=target_ms - current["ts_ms"],
-                            opening_reference_offset_ms=(
-                                opening["ts_ms"] - market["start_ts"] * 1000
-                            ),
+                            opening_reference_offset_ms=opening_offset_ms,
                         )
                     )
                     counter["eligible"] += 1
@@ -438,10 +447,15 @@ def run_backtest(
     stake: float,
     *,
     execution_latency_ms: int = 0,
+    max_opening_offset_ms: int | None = None,
 ) -> list[Result]:
     """Compatibility wrapper returning only eligible paper-trading results."""
     return run_backtest_detailed(
-        path, cutoffs, stake, execution_latency_ms=execution_latency_ms
+        path,
+        cutoffs,
+        stake,
+        execution_latency_ms=execution_latency_ms,
+        max_opening_offset_ms=max_opening_offset_ms,
     ).results
 
 
@@ -454,6 +468,7 @@ def run_latency_sweep(
     bootstrap_samples: int = 5_000,
     bootstrap_block_size: int = 1,
     seed: int = 1729,
+    max_opening_offset_ms: int | None = None,
 ) -> list[LatencySweepRow]:
     """Compare latencies on the same eligible market slugs within each result group."""
     latencies = sorted(set(latencies_ms))
@@ -469,7 +484,11 @@ def run_latency_sweep(
     baseline_latency = latencies[0]
     runs = {
         latency: run_backtest_detailed(
-            path, cutoffs, stake, execution_latency_ms=latency
+            path,
+            cutoffs,
+            stake,
+            execution_latency_ms=latency,
+            max_opening_offset_ms=max_opening_offset_ms,
         ).results
         for latency in latencies
     }
@@ -1410,7 +1429,7 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
         (
             "data_quality source  cutoff  stored  candidates  resolved_rate  eligible  "
             "eligible_rate  missing_open  missing_cutoff  missing_book  no_fill  "
-            "partial_fills  partial_rate  mean_stake_use"
+            "excluded_open  partial_fills  partial_rate  mean_stake_use"
         )
     ]
     for row in rows:
@@ -1441,9 +1460,14 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
             f"{eligible_rate}  "
             f"{row.missing_opening_reference:>12}  "
             f"{row.missing_cutoff_reference:>14}  {row.missing_book:>12}  "
-            f"{row.no_fill:>7}  {row.partial_fills:>13}  {partial_fill_rate}  "
+            f"{row.no_fill:>7}  {row.excluded_opening_offset:>13}  "
+            f"{row.partial_fills:>13}  {partial_fill_rate}  "
             f"{mean_stake_utilization}"
         )
+    lines.append(
+        "excluded_open counts markets whose selected opening reference exceeded "
+        "the predeclared maximum offset."
+    )
     return "\n".join(lines)
 
 

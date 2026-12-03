@@ -178,6 +178,7 @@ class BacktestTests(unittest.TestCase):
             self.assertAlmostEqual(official.resolution_rate, 2 / 3)
             self.assertEqual(official.eligible, 1)
             self.assertEqual(official.eligible_rate, 0.5)
+            self.assertEqual(official.excluded_opening_offset, 0)
             self.assertEqual(official.partial_fill_rate, 0.0)
             self.assertAlmostEqual(official.mean_stake_utilization, 1.0, places=6)
             self.assertEqual(official.missing_book, 1)
@@ -189,6 +190,7 @@ class BacktestTests(unittest.TestCase):
                 official.candidate_markets,
                 official.eligible
                 + official.missing_opening_reference
+                + official.excluded_opening_offset
                 + official.missing_cutoff_reference
                 + official.missing_book
                 + official.no_fill,
@@ -214,6 +216,7 @@ class BacktestTests(unittest.TestCase):
                         eligible=0,
                         eligible_rate=None,
                         missing_opening_reference=0,
+                        excluded_opening_offset=0,
                         missing_cutoff_reference=0,
                         missing_book=0,
                         no_fill=0,
@@ -236,6 +239,7 @@ class BacktestTests(unittest.TestCase):
                         eligible=2,
                         eligible_rate=1.0,
                         missing_opening_reference=0,
+                        excluded_opening_offset=0,
                         missing_cutoff_reference=0,
                         missing_book=0,
                         no_fill=0,
@@ -247,6 +251,19 @@ class BacktestTests(unittest.TestCase):
             )
             self.assertIn("50.0%", partial_quality_report)
             self.assertIn("75.0%", partial_quality_report)
+
+            aligned = run_backtest_detailed(
+                path, [60], 25, max_opening_offset_ms=0
+            )
+            aligned_official = next(
+                row
+                for row in aligned.eligibility
+                if row.source_kind == "official"
+            )
+            self.assertEqual(aligned.results, [])
+            self.assertEqual(aligned_official.excluded_opening_offset, 1)
+            self.assertEqual(aligned_official.missing_book, 1)
+            self.assertIn("excluded_open", format_eligibility_report(aligned.eligibility))
 
             delayed = run_backtest_detailed(
                 path, [60], 25, execution_latency_ms=200
@@ -306,6 +323,18 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("Degenerate bootstrap warning", sweep_report)
             self.assertIn("samples=[100]", sweep_report)
             self.assertIn("block_sizes=[2]", sweep_report)
+
+            aligned_sweep = run_latency_sweep(
+                path,
+                [60],
+                25,
+                [0, 200],
+                bootstrap_samples=100,
+                max_opening_offset_ms=0,
+            )
+            self.assertTrue(
+                all(row.common_markets == 0 for row in aligned_sweep)
+            )
 
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):
