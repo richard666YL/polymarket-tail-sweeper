@@ -75,6 +75,7 @@ class Eligibility:
     missing_opening_reference: int
     excluded_opening_offset: int
     missing_cutoff_reference: int
+    excluded_reference_age: int
     missing_book: int
     no_fill: int
     partial_fills: int
@@ -303,9 +304,12 @@ def run_backtest_detailed(
     *,
     execution_latency_ms: int = 0,
     max_opening_offset_ms: int | None = None,
+    max_reference_age_ms: int | None = None,
 ) -> BacktestRun:
     if execution_latency_ms < 0:
         raise ValueError("execution_latency_ms must be non-negative")
+    if max_reference_age_ms is not None and max_reference_age_ms < 0:
+        raise ValueError("max_reference_age_ms must be non-negative")
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     results: list[Result] = []
@@ -324,6 +328,7 @@ def run_backtest_detailed(
                     "missing_opening_reference": 0,
                     "excluded_opening_offset": 0,
                     "missing_cutoff_reference": 0,
+                    "excluded_reference_age": 0,
                     "missing_book": 0,
                     "no_fill": 0,
                     "partial_fills": 0,
@@ -351,6 +356,13 @@ def run_backtest_detailed(
                     current = _latest_reference(db, target_ms, official)
                     if current is None:
                         counter["missing_cutoff_reference"] += 1
+                        continue
+                    reference_age_ms = target_ms - current["ts_ms"]
+                    if (
+                        max_reference_age_ms is not None
+                        and reference_age_ms > max_reference_age_ms
+                    ):
+                        counter["excluded_reference_age"] += 1
                         continue
                     side = "Up" if current["value"] >= opening["value"] else "Down"
                     execution_ms = target_ms + execution_latency_ms
@@ -396,7 +408,7 @@ def run_backtest_detailed(
                             fully_filled=fill.fully_filled,
                             execution_latency_ms=execution_latency_ms,
                             book_wait_ms=book["ts_ms"] - execution_ms,
-                            reference_age_ms=target_ms - current["ts_ms"],
+                            reference_age_ms=reference_age_ms,
                             opening_reference_offset_ms=opening_offset_ms,
                         )
                     )
@@ -448,6 +460,7 @@ def run_backtest(
     *,
     execution_latency_ms: int = 0,
     max_opening_offset_ms: int | None = None,
+    max_reference_age_ms: int | None = None,
 ) -> list[Result]:
     """Compatibility wrapper returning only eligible paper-trading results."""
     return run_backtest_detailed(
@@ -456,6 +469,7 @@ def run_backtest(
         stake,
         execution_latency_ms=execution_latency_ms,
         max_opening_offset_ms=max_opening_offset_ms,
+        max_reference_age_ms=max_reference_age_ms,
     ).results
 
 
@@ -469,6 +483,7 @@ def run_latency_sweep(
     bootstrap_block_size: int = 1,
     seed: int = 1729,
     max_opening_offset_ms: int | None = None,
+    max_reference_age_ms: int | None = None,
 ) -> list[LatencySweepRow]:
     """Compare latencies on the same eligible market slugs within each result group."""
     latencies = sorted(set(latencies_ms))
@@ -489,6 +504,7 @@ def run_latency_sweep(
             stake,
             execution_latency_ms=latency,
             max_opening_offset_ms=max_opening_offset_ms,
+            max_reference_age_ms=max_reference_age_ms,
         ).results
         for latency in latencies
     }
@@ -1429,7 +1445,7 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
         (
             "data_quality source  cutoff  stored  candidates  resolved_rate  eligible  "
             "eligible_rate  missing_open  missing_cutoff  missing_book  no_fill  "
-            "excluded_open  partial_fills  partial_rate  mean_stake_use"
+            "excluded_open  excluded_ref  partial_fills  partial_rate  mean_stake_use"
         )
     ]
     for row in rows:
@@ -1461,12 +1477,14 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
             f"{row.missing_opening_reference:>12}  "
             f"{row.missing_cutoff_reference:>14}  {row.missing_book:>12}  "
             f"{row.no_fill:>7}  {row.excluded_opening_offset:>13}  "
+            f"{row.excluded_reference_age:>12}  "
             f"{row.partial_fills:>13}  {partial_fill_rate}  "
             f"{mean_stake_utilization}"
         )
     lines.append(
         "excluded_open counts markets whose selected opening reference exceeded "
-        "the predeclared maximum offset."
+        "the predeclared maximum offset; excluded_ref counts cutoff references "
+        "older than the predeclared maximum age."
     )
     return "\n".join(lines)
 

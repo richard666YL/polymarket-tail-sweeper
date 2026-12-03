@@ -107,7 +107,7 @@ class BacktestTests(unittest.TestCase):
             )
             store.upsert_market(market, 1_000_000)
             store.add_reference(1_001_000, "chainlink_twap_60s", 100, True)
-            store.add_reference(1_240_000, "chainlink_twap_60s", 101, True)
+            store.add_reference(1_238_000, "chainlink_twap_60s", 101, True)
             store.add_books(
                 market,
                 1_240_000,
@@ -165,7 +165,7 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(results[0].slippage_bps, 0.0)
             self.assertAlmostEqual(results[0].fee_bps, 210.0, places=2)
             self.assertEqual(results[0].book_wait_ms, 0)
-            self.assertEqual(results[0].reference_age_ms, 0)
+            self.assertEqual(results[0].reference_age_ms, 2_000)
             self.assertEqual(results[0].opening_reference_offset_ms, 1_000)
 
             detailed = run_backtest_detailed(path, [60], 25)
@@ -179,6 +179,7 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(official.eligible, 1)
             self.assertEqual(official.eligible_rate, 0.5)
             self.assertEqual(official.excluded_opening_offset, 0)
+            self.assertEqual(official.excluded_reference_age, 0)
             self.assertEqual(official.partial_fill_rate, 0.0)
             self.assertAlmostEqual(official.mean_stake_utilization, 1.0, places=6)
             self.assertEqual(official.missing_book, 1)
@@ -192,6 +193,7 @@ class BacktestTests(unittest.TestCase):
                 + official.missing_opening_reference
                 + official.excluded_opening_offset
                 + official.missing_cutoff_reference
+                + official.excluded_reference_age
                 + official.missing_book
                 + official.no_fill,
             )
@@ -218,6 +220,7 @@ class BacktestTests(unittest.TestCase):
                         missing_opening_reference=0,
                         excluded_opening_offset=0,
                         missing_cutoff_reference=0,
+                        excluded_reference_age=0,
                         missing_book=0,
                         no_fill=0,
                         partial_fills=0,
@@ -241,6 +244,7 @@ class BacktestTests(unittest.TestCase):
                         missing_opening_reference=0,
                         excluded_opening_offset=0,
                         missing_cutoff_reference=0,
+                        excluded_reference_age=0,
                         missing_book=0,
                         no_fill=0,
                         partial_fills=1,
@@ -264,6 +268,17 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(aligned_official.excluded_opening_offset, 1)
             self.assertEqual(aligned_official.missing_book, 1)
             self.assertIn("excluded_open", format_eligibility_report(aligned.eligibility))
+
+            fresh = run_backtest_detailed(
+                path, [60], 25, max_reference_age_ms=1_000
+            )
+            fresh_official = next(
+                row for row in fresh.eligibility if row.source_kind == "official"
+            )
+            self.assertEqual(fresh.results, [])
+            self.assertEqual(fresh_official.excluded_reference_age, 1)
+            self.assertEqual(fresh_official.missing_book, 1)
+            self.assertIn("excluded_ref", format_eligibility_report(fresh.eligibility))
 
             delayed = run_backtest_detailed(
                 path, [60], 25, execution_latency_ms=200
@@ -336,9 +351,21 @@ class BacktestTests(unittest.TestCase):
                 all(row.common_markets == 0 for row in aligned_sweep)
             )
 
+            fresh_sweep = run_latency_sweep(
+                path,
+                [60],
+                25,
+                [0, 200],
+                bootstrap_samples=100,
+                max_reference_age_ms=1_000,
+            )
+            self.assertTrue(all(row.common_markets == 0 for row in fresh_sweep))
+
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):
             run_backtest_detailed(Path("unused.db"), [60], 25, execution_latency_ms=-1)
+        with self.assertRaises(ValueError):
+            run_backtest_detailed(Path("unused.db"), [60], 25, max_reference_age_ms=-1)
 
     def test_rejects_empty_latency_sweep(self) -> None:
         with self.assertRaises(ValueError):

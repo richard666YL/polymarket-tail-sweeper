@@ -49,6 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     backtest.add_argument("--seed", type=int, default=1729)
     backtest.add_argument("--latency-ms", type=int, default=0)
     backtest.add_argument("--max-opening-offset-ms", type=int)
+    backtest.add_argument("--max-reference-age-ms", type=int)
     latency_sweep = sub.add_parser(
         "latency-sweep", help="paired paper-trading latency sensitivity"
     )
@@ -59,6 +60,7 @@ def _parser() -> argparse.ArgumentParser:
     latency_sweep.add_argument("--bootstrap-block-size", type=int, default=1)
     latency_sweep.add_argument("--seed", type=int, default=1729)
     latency_sweep.add_argument("--max-opening-offset-ms", type=int)
+    latency_sweep.add_argument("--max-reference-age-ms", type=int)
     walk_forward = sub.add_parser(
         "walk-forward", help="rolling out-of-sample cutoff evaluation"
     )
@@ -66,6 +68,7 @@ def _parser() -> argparse.ArgumentParser:
     walk_forward.add_argument("--stake", type=float, default=25.0)
     walk_forward.add_argument("--latency-ms", type=int, default=0)
     walk_forward.add_argument("--max-opening-offset-ms", type=int)
+    walk_forward.add_argument("--max-reference-age-ms", type=int)
     walk_forward.add_argument("--train-markets", type=int, default=120)
     walk_forward.add_argument(
         "--train-market-sizes",
@@ -157,12 +160,15 @@ def main() -> None:
             raise SystemExit("--bootstrap-block-size must be positive")
         if args.latency_ms < 0:
             raise SystemExit("--latency-ms must be non-negative")
+        if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
+            raise SystemExit("--max-reference-age-ms must be non-negative")
         run = run_backtest_detailed(
             settings.db_path,
             cutoffs,
             args.stake,
             execution_latency_ms=args.latency_ms,
             max_opening_offset_ms=args.max_opening_offset_ms,
+            max_reference_age_ms=args.max_reference_age_ms,
         )
         print(
             format_report(
@@ -185,6 +191,8 @@ def main() -> None:
             raise SystemExit("--bootstrap-samples must be positive")
         if args.bootstrap_block_size <= 0:
             raise SystemExit("--bootstrap-block-size must be positive")
+        if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
+            raise SystemExit("--max-reference-age-ms must be non-negative")
         print(
             format_latency_sweep(
                 run_latency_sweep(
@@ -196,6 +204,7 @@ def main() -> None:
                     bootstrap_block_size=args.bootstrap_block_size,
                     seed=args.seed,
                     max_opening_offset_ms=args.max_opening_offset_ms,
+                    max_reference_age_ms=args.max_reference_age_ms,
                 )
             )
         )
@@ -205,6 +214,8 @@ def main() -> None:
             raise SystemExit("cutoffs must be between 1 and 299 seconds")
         if args.latency_ms < 0:
             raise SystemExit("--latency-ms must be non-negative")
+        if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
+            raise SystemExit("--max-reference-age-ms must be non-negative")
         if args.train_markets <= 0 or args.test_markets <= 0:
             raise SystemExit("train and test market counts must be positive")
         if args.bootstrap_samples <= 0:
@@ -256,6 +267,7 @@ def main() -> None:
             args.stake,
             execution_latency_ms=args.latency_ms,
             max_opening_offset_ms=args.max_opening_offset_ms,
+            max_reference_age_ms=args.max_reference_age_ms,
         ).results
         run = run_walk_forward(
             results,
@@ -283,6 +295,7 @@ def main() -> None:
                     "stake": args.stake,
                     "latency_ms": args.latency_ms,
                     "max_opening_offset_ms": args.max_opening_offset_ms,
+                    "max_reference_age_ms": args.max_reference_age_ms,
                     "train_markets": args.train_markets,
                     "train_market_sizes": (
                         sorted(set(sensitivity_train_sizes) | {args.train_markets})

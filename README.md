@@ -88,6 +88,16 @@ tailsweep walk-forward --max-opening-offset-ms 0
 
 阈值应按数据采集设计预先指定并与默认结果并列报告，而不是观察 PnL 后选择。筛选只能减少明显的时间对齐风险；它不会校正开盘 TWAP 测量误差，也不能恢复完全缺失的市场。
 
+cutoff 参考价也可用 `--max-reference-age-ms` 预先限制年龄；例如 `1000` 只保留目标时刻前 1 秒内的最新 TWAP。程序仍先在固定 5 秒窗口内查找参考价，因此数据质量表会把“窗口内完全没有观测”计为 `missing_cutoff`，把“有观测但超过自定阈值”单独计为 `excluded_ref`。该阈值同样贯穿普通回测、延迟扫描、walk-forward 与可复现导出：
+
+```bash
+tailsweep backtest --max-reference-age-ms 1000
+tailsweep latency-sweep --max-reference-age-ms 1000
+tailsweep walk-forward --max-reference-age-ms 1000
+```
+
+默认不做额外年龄筛选，保持最多 5 秒的既有纳入规则。正式研究应在查看收益前声明阈值，并同时报告样本保留损失；较严格的阈值可能提高时间对齐质量，也可能因非随机缺包改变样本构成。
+
 ## 统计不确定性与复现
 
 回测报告除点估计外，还给出 aggregate ROI 的 95% percentile bootstrap 置信区间。每次 bootstrap 以一笔完整交易为重采样单位，并保留该交易的 PnL 与投入金额，因此不同成交价格造成的投入差异会进入区间估计。默认使用 5,000 次重采样和固定随机种子 `1729`；报告会打印这两个参数。
