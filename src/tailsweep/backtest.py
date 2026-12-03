@@ -123,6 +123,13 @@ class StakeSweepRow:
     cost_weighted_fee_bps: float | None
     pnl: float
     roi: float | None
+    baseline_stake: float
+    roi_delta: float | None
+    roi_delta_ci_low: float | None
+    roi_delta_ci_high: float | None
+    bootstrap_samples: int
+    bootstrap_block_size: int
+    seed: int
 
 
 @dataclass(frozen=True)
@@ -600,6 +607,9 @@ def run_stake_sweep(
     execution_latency_ms: int = 0,
     max_opening_offset_ms: int | None = None,
     max_reference_age_ms: int | None = None,
+    bootstrap_samples: int = 5_000,
+    bootstrap_block_size: int = 1,
+    seed: int = 1729,
 ) -> list[StakeSweepRow]:
     """Compare paper stakes on common eligible market slugs."""
     unique_stakes = sorted(set(stakes))
@@ -607,6 +617,10 @@ def run_stake_sweep(
         raise ValueError("stakes must not be empty")
     if any(not math.isfinite(stake) or stake <= 0 for stake in unique_stakes):
         raise ValueError("stakes must be finite and positive")
+    if bootstrap_samples <= 0:
+        raise ValueError("bootstrap_samples must be positive")
+    if bootstrap_block_size <= 0:
+        raise ValueError("bootstrap_block_size must be positive")
 
     runs = {
         stake: run_backtest_detailed(
@@ -638,6 +652,14 @@ def run_stake_sweep(
                 common_slugs,
                 key=lambda slug: by_stake[baseline_stake][slug].market_start_ts,
             )
+            baseline_results = [
+                by_stake[baseline_stake][slug] for slug in ordered_slugs
+            ]
+            baseline_spent = sum(result.spent for result in baseline_results)
+            baseline_pnl = sum(result.pnl for result in baseline_results)
+            baseline_roi = (
+                baseline_pnl / baseline_spent if baseline_spent else None
+            )
             for stake in unique_stakes:
                 common_results = [by_stake[stake][slug] for slug in ordered_slugs]
                 eligible_at_stake = len(by_stake[stake])
@@ -649,6 +671,18 @@ def run_stake_sweep(
                     result.average_price * result.shares
                     for result in common_results
                 )
+                roi = pnl / spent if spent else None
+                if roi is None or baseline_roi is None:
+                    roi_delta = ci_low = ci_high = None
+                else:
+                    roi_delta = roi - baseline_roi
+                    ci_low, ci_high, _ = _paired_bootstrap_roi_delta(
+                        common_results,
+                        baseline_results,
+                        samples=bootstrap_samples,
+                        block_size=bootstrap_block_size,
+                        seed=f"{seed}:{source}:{cutoff}:{stake}:stake-delta",
+                    )
                 rows.append(
                     StakeSweepRow(
                         source_kind=source,
@@ -694,7 +728,14 @@ def run_stake_sweep(
                             else None
                         ),
                         pnl=pnl,
-                        roi=pnl / spent if spent else None,
+                        roi=roi,
+                        baseline_stake=baseline_stake,
+                        roi_delta=roi_delta,
+                        roi_delta_ci_low=ci_low,
+                        roi_delta_ci_high=ci_high,
+                        bootstrap_samples=bootstrap_samples,
+                        bootstrap_block_size=bootstrap_block_size,
+                        seed=seed,
                     )
                 )
     return rows
@@ -1676,7 +1717,8 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
     lines = [
         (
             "source  cutoff  stake  eligible  common  retained  full_fill  "
-            "stake_use  slippage_bps  fee_bps  common_pnl  common_roi"
+            "stake_use  slippage_bps  fee_bps  common_pnl  common_roi  "
+            "delta_vs_base          delta_95%_ci"
         )
     ]
     for row in rows:
@@ -1706,11 +1748,22 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
             else f"{'n/a':>7}"
         )
         roi = f"{row.roi:>10.1%}" if row.roi is not None else f"{'n/a':>10}"
+        delta = (
+            f"{row.roi_delta:>13.1%}"
+            if row.roi_delta is not None
+            else f"{'n/a':>13}"
+        )
+        delta_ci = (
+            f"[{row.roi_delta_ci_low:>7.1%}, {row.roi_delta_ci_high:>7.1%}]"
+            if row.roi_delta_ci_low is not None
+            and row.roi_delta_ci_high is not None
+            else "[    n/a,     n/a]"
+        )
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.stake:>6.2f}  "
             f"{row.eligible_at_stake:>8}  {row.common_markets:>6}  {retained}  "
             f"{full_fill}  {stake_use}  {slippage}  {fee}  "
-            f"{row.pnl:>10.2f}  {roi}"
+            f"{row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}"
         )
     lines.append(
         "Common support: every stake uses the same market slugs within each "
@@ -1725,6 +1778,24 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
         lines.append(
             "Exploratory warning: common-support groups with fewer than 20 markets "
             "are too small for a stable stake-sensitivity claim."
+        )
+    if any(
+        0 < row.common_markets <= row.bootstrap_block_size for row in rows
+    ):
+        lines.append(
+            "Degenerate bootstrap warning: block_size >= common markets for at "
+            "least one paired group, so the interval cannot estimate sampling "
+            "uncertainty."
+        )
+    if rows:
+        baselines = sorted({row.baseline_stake for row in rows})
+        samples = sorted({row.bootstrap_samples for row in rows})
+        block_sizes = sorted({row.bootstrap_block_size for row in rows})
+        seeds = sorted({row.seed for row in rows})
+        lines.append(
+            f"Paired ROI delta bootstrap: baseline_stake={baselines}, "
+            f"samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
+            "ordered resampling unit=market slug."
         )
     return "\n".join(lines)
 

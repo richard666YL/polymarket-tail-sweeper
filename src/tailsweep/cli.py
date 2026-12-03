@@ -69,6 +69,9 @@ def _parser() -> argparse.ArgumentParser:
     stake_sweep.add_argument("--cutoffs", default="60,30,10")
     stake_sweep.add_argument("--stakes", default="5,25,100")
     stake_sweep.add_argument("--latency-ms", type=int, default=0)
+    stake_sweep.add_argument("--bootstrap-samples", type=int, default=5_000)
+    stake_sweep.add_argument("--bootstrap-block-size", type=int, default=1)
+    stake_sweep.add_argument("--seed", type=int, default=1729)
     stake_sweep.add_argument("--max-opening-offset-ms", type=int)
     stake_sweep.add_argument("--max-reference-age-ms", type=int)
     walk_forward = sub.add_parser(
@@ -170,6 +173,10 @@ def main() -> None:
             raise SystemExit("--bootstrap-block-size must be positive")
         if args.latency_ms < 0:
             raise SystemExit("--latency-ms must be non-negative")
+        if args.bootstrap_samples <= 0:
+            raise SystemExit("--bootstrap-samples must be positive")
+        if args.bootstrap_block_size <= 0:
+            raise SystemExit("--bootstrap-block-size must be positive")
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
         run = run_backtest_detailed(
@@ -227,6 +234,10 @@ def main() -> None:
             raise SystemExit("stakes must be finite positive numbers")
         if args.latency_ms < 0:
             raise SystemExit("--latency-ms must be non-negative")
+        if args.bootstrap_samples <= 0:
+            raise SystemExit("--bootstrap-samples must be positive")
+        if args.bootstrap_block_size <= 0:
+            raise SystemExit("--bootstrap-block-size must be positive")
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
         print(
@@ -238,6 +249,9 @@ def main() -> None:
                     execution_latency_ms=args.latency_ms,
                     max_opening_offset_ms=args.max_opening_offset_ms,
                     max_reference_age_ms=args.max_reference_age_ms,
+                    bootstrap_samples=args.bootstrap_samples,
+                    bootstrap_block_size=args.bootstrap_block_size,
+                    seed=args.seed,
                 )
             )
         )
