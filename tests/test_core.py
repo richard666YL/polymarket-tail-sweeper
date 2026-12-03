@@ -13,10 +13,12 @@ from tailsweep.backtest import (
     format_eligibility_report,
     format_latency_sweep,
     format_report,
+    format_stake_sweep,
     format_walk_forward,
     run_backtest,
     run_backtest_detailed,
     run_latency_sweep,
+    run_stake_sweep,
     run_walk_forward,
     summarize_results,
 )
@@ -361,6 +363,27 @@ class BacktestTests(unittest.TestCase):
             )
             self.assertTrue(all(row.common_markets == 0 for row in fresh_sweep))
 
+            stake_sweep = run_stake_sweep(path, [60], [100, 25, 100])
+            official_stakes = [
+                row for row in stake_sweep if row.source_kind == "official"
+            ]
+            self.assertEqual([row.stake for row in official_stakes], [25, 100])
+            self.assertTrue(all(row.common_markets == 1 for row in official_stakes))
+            self.assertTrue(
+                all(row.common_retention_rate == 1.0 for row in official_stakes)
+            )
+            self.assertEqual(official_stakes[0].full_fill_rate, 1.0)
+            self.assertEqual(official_stakes[1].full_fill_rate, 0.0)
+            self.assertAlmostEqual(
+                official_stakes[0].mean_stake_utilization, 1.0, places=5
+            )
+            self.assertLess(official_stakes[1].mean_stake_utilization, 0.75)
+            stake_report = format_stake_sweep(stake_sweep)
+            self.assertIn("full_fill", stake_report)
+            self.assertIn("stake_use", stake_report)
+            self.assertIn("Common support", stake_report)
+            self.assertIn("Exploratory warning", stake_report)
+
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):
             run_backtest_detailed(Path("unused.db"), [60], 25, execution_latency_ms=-1)
@@ -370,6 +393,14 @@ class BacktestTests(unittest.TestCase):
     def test_rejects_empty_latency_sweep(self) -> None:
         with self.assertRaises(ValueError):
             run_latency_sweep(Path("unused.db"), [60], 25, [])
+
+    def test_rejects_invalid_stake_sweep(self) -> None:
+        with self.assertRaises(ValueError):
+            run_stake_sweep(Path("unused.db"), [60], [])
+        with self.assertRaises(ValueError):
+            run_stake_sweep(Path("unused.db"), [60], [25, -1])
+        with self.assertRaises(ValueError):
+            run_stake_sweep(Path("unused.db"), [60], [float("nan")])
 
     def test_rejects_invalid_latency_bootstrap_configuration(self) -> None:
         with self.assertRaises(ValueError):

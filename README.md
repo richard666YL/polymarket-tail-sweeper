@@ -281,6 +281,19 @@ tailsweep verify-export reports/walk-forward-v1/walk_forward_manifest.json \
 
 `analysis_fingerprint` 是实验输入身份标识，不是 Git commit 签名、文件真实性证明或研究结果哈希。`code_revision=null` 时仍应在外部记录构建来源；`-dirty` 只能提示存在未提交内容，不能保存或恢复这些改动。正式引用应同时保留 manifest、对应 commit 和只读数据库快照。标识也不证明输入数据完整、方法正确或结果具有统计显著性。
 
+## Stake 与盘口深度敏感性
+
+单一小额 stake 可能掩盖盘口深度约束。`stake-sweep` 对预先给定的 paper stake 分别重跑深度成交，并在每个参考源和 cutoff 内只保留所有 stake 均有结果的共同市场：
+
+```bash
+tailsweep stake-sweep --cutoffs 60,30,10 --stakes 5,25,100 \
+  --latency-ms 250 --max-reference-age-ms 1000
+```
+
+报告并列给出各 stake 的原始 eligible 数、共同样本数与保留率，以及共同样本上的完全成交率、平均资金使用率、份额加权滑点、成交成本加权 fee bps、PnL 和 ROI。较大 stake 的完全成交率或资金使用率下降，表示观察到的静态 asks 无法承载目标规模；滑点上升则表示需要吃入更差价位。
+
+该实验仍是 paper-trading 静态快照模拟，不估计排队、撤单、隐藏流动性、订单冲击或真实成交概率。stake 集合必须在查看结果前声明；共同样本少于 20 个市场时只作探索性描述，且不同 stake 的 ROI 尚未提供配对置信区间或显著性结论。
+
 ## 延迟敏感性
 
 `--latency-ms` 模拟从信号形成到订单能够触达盘口的固定延迟，默认值为 `0`。即使延迟为零，执行也只会选择信号时刻或之后收到的第一份盘口，从而保持时间上的因果顺序。

@@ -110,6 +110,22 @@ class LatencySweepRow:
 
 
 @dataclass(frozen=True)
+class StakeSweepRow:
+    source_kind: str
+    cutoff: int
+    stake: float
+    eligible_at_stake: int
+    common_markets: int
+    common_retention_rate: float | None
+    full_fill_rate: float | None
+    mean_stake_utilization: float | None
+    share_weighted_slippage_bps: float | None
+    cost_weighted_fee_bps: float | None
+    pnl: float
+    roi: float | None
+
+
+@dataclass(frozen=True)
 class WalkForwardCoverage:
     source_kind: str
     required_cutoffs: int
@@ -571,6 +587,114 @@ def run_latency_sweep(
                         bootstrap_samples=bootstrap_samples,
                         bootstrap_block_size=bootstrap_block_size,
                         seed=seed,
+                    )
+                )
+    return rows
+
+
+def run_stake_sweep(
+    path: Path,
+    cutoffs: list[int],
+    stakes: list[float],
+    *,
+    execution_latency_ms: int = 0,
+    max_opening_offset_ms: int | None = None,
+    max_reference_age_ms: int | None = None,
+) -> list[StakeSweepRow]:
+    """Compare paper stakes on common eligible market slugs."""
+    unique_stakes = sorted(set(stakes))
+    if not unique_stakes:
+        raise ValueError("stakes must not be empty")
+    if any(not math.isfinite(stake) or stake <= 0 for stake in unique_stakes):
+        raise ValueError("stakes must be finite and positive")
+
+    runs = {
+        stake: run_backtest_detailed(
+            path,
+            cutoffs,
+            stake,
+            execution_latency_ms=execution_latency_ms,
+            max_opening_offset_ms=max_opening_offset_ms,
+            max_reference_age_ms=max_reference_age_ms,
+        ).results
+        for stake in unique_stakes
+    }
+    rows: list[StakeSweepRow] = []
+    baseline_stake = unique_stakes[0]
+    for source in ("official", "proxy"):
+        for cutoff in sorted(set(cutoffs)):
+            by_stake = {
+                stake: {
+                    result.slug: result
+                    for result in results
+                    if result.source_kind == source and result.cutoff == cutoff
+                }
+                for stake, results in runs.items()
+            }
+            common_slugs = set.intersection(
+                *(set(results) for results in by_stake.values())
+            )
+            ordered_slugs = sorted(
+                common_slugs,
+                key=lambda slug: by_stake[baseline_stake][slug].market_start_ts,
+            )
+            for stake in unique_stakes:
+                common_results = [by_stake[stake][slug] for slug in ordered_slugs]
+                eligible_at_stake = len(by_stake[stake])
+                common_markets = len(common_results)
+                spent = sum(result.spent for result in common_results)
+                pnl = sum(result.pnl for result in common_results)
+                total_shares = sum(result.shares for result in common_results)
+                total_cost = sum(
+                    result.average_price * result.shares
+                    for result in common_results
+                )
+                rows.append(
+                    StakeSweepRow(
+                        source_kind=source,
+                        cutoff=cutoff,
+                        stake=stake,
+                        eligible_at_stake=eligible_at_stake,
+                        common_markets=common_markets,
+                        common_retention_rate=(
+                            common_markets / eligible_at_stake
+                            if eligible_at_stake
+                            else None
+                        ),
+                        full_fill_rate=(
+                            sum(result.fully_filled for result in common_results)
+                            / common_markets
+                            if common_markets
+                            else None
+                        ),
+                        mean_stake_utilization=(
+                            sum(result.spent / stake for result in common_results)
+                            / common_markets
+                            if common_markets
+                            else None
+                        ),
+                        share_weighted_slippage_bps=(
+                            sum(
+                                result.slippage_bps * result.shares
+                                for result in common_results
+                            )
+                            / total_shares
+                            if total_shares
+                            else None
+                        ),
+                        cost_weighted_fee_bps=(
+                            sum(
+                                result.fee_bps
+                                * result.average_price
+                                * result.shares
+                                for result in common_results
+                            )
+                            / total_cost
+                            if total_cost
+                            else None
+                        ),
+                        pnl=pnl,
+                        roi=pnl / spent if spent else None,
                     )
                 )
     return rows
@@ -1543,6 +1667,64 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             "Paired ROI delta bootstrap: baseline_ms="
             f"{baselines}, samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
             "ordered resampling unit=market slug."
+        )
+    return "\n".join(lines)
+
+
+def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
+    """Format common-support paper-stake depth sensitivity."""
+    lines = [
+        (
+            "source  cutoff  stake  eligible  common  retained  full_fill  "
+            "stake_use  slippage_bps  fee_bps  common_pnl  common_roi"
+        )
+    ]
+    for row in rows:
+        retained = (
+            f"{row.common_retention_rate:>8.1%}"
+            if row.common_retention_rate is not None
+            else f"{'n/a':>8}"
+        )
+        full_fill = (
+            f"{row.full_fill_rate:>9.1%}"
+            if row.full_fill_rate is not None
+            else f"{'n/a':>9}"
+        )
+        stake_use = (
+            f"{row.mean_stake_utilization:>9.1%}"
+            if row.mean_stake_utilization is not None
+            else f"{'n/a':>9}"
+        )
+        slippage = (
+            f"{row.share_weighted_slippage_bps:>12.1f}"
+            if row.share_weighted_slippage_bps is not None
+            else f"{'n/a':>12}"
+        )
+        fee = (
+            f"{row.cost_weighted_fee_bps:>7.1f}"
+            if row.cost_weighted_fee_bps is not None
+            else f"{'n/a':>7}"
+        )
+        roi = f"{row.roi:>10.1%}" if row.roi is not None else f"{'n/a':>10}"
+        lines.append(
+            f"{row.source_kind:<8} {row.cutoff:>4}s  {row.stake:>6.2f}  "
+            f"{row.eligible_at_stake:>8}  {row.common_markets:>6}  {retained}  "
+            f"{full_fill}  {stake_use}  {slippage}  {fee}  "
+            f"{row.pnl:>10.2f}  {roi}"
+        )
+    lines.append(
+        "Common support: every stake uses the same market slugs within each "
+        "source/cutoff; retained=common/eligible."
+    )
+    lines.append(
+        "Execution diagnostics: full_fill is the share exhausting the all-in stake; "
+        "stake_use includes fees, slippage is share-weighted, and fee_bps is "
+        "fill-cost-weighted."
+    )
+    if any(0 < row.common_markets < 20 for row in rows):
+        lines.append(
+            "Exploratory warning: common-support groups with fewer than 20 markets "
+            "are too small for a stable stake-sensitivity claim."
         )
     return "\n".join(lines)
 

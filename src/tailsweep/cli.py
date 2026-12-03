@@ -14,9 +14,11 @@ from .backtest import (
     format_eligibility_report,
     format_latency_sweep,
     format_report,
+    format_stake_sweep,
     format_walk_forward,
     run_backtest_detailed,
     run_latency_sweep,
+    run_stake_sweep,
     run_walk_forward,
 )
 from .collector import collect
@@ -61,6 +63,14 @@ def _parser() -> argparse.ArgumentParser:
     latency_sweep.add_argument("--seed", type=int, default=1729)
     latency_sweep.add_argument("--max-opening-offset-ms", type=int)
     latency_sweep.add_argument("--max-reference-age-ms", type=int)
+    stake_sweep = sub.add_parser(
+        "stake-sweep", help="common-support paper-stake depth sensitivity"
+    )
+    stake_sweep.add_argument("--cutoffs", default="60,30,10")
+    stake_sweep.add_argument("--stakes", default="5,25,100")
+    stake_sweep.add_argument("--latency-ms", type=int, default=0)
+    stake_sweep.add_argument("--max-opening-offset-ms", type=int)
+    stake_sweep.add_argument("--max-reference-age-ms", type=int)
     walk_forward = sub.add_parser(
         "walk-forward", help="rolling out-of-sample cutoff evaluation"
     )
@@ -203,6 +213,29 @@ def main() -> None:
                     bootstrap_samples=args.bootstrap_samples,
                     bootstrap_block_size=args.bootstrap_block_size,
                     seed=args.seed,
+                    max_opening_offset_ms=args.max_opening_offset_ms,
+                    max_reference_age_ms=args.max_reference_age_ms,
+                )
+            )
+        )
+    elif args.command == "stake-sweep":
+        cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
+        if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):
+            raise SystemExit("cutoffs must be between 1 and 299 seconds")
+        stakes = [float(x.strip()) for x in args.stakes.split(",") if x.strip()]
+        if not stakes or any(not math.isfinite(x) or x <= 0 for x in stakes):
+            raise SystemExit("stakes must be finite positive numbers")
+        if args.latency_ms < 0:
+            raise SystemExit("--latency-ms must be non-negative")
+        if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
+            raise SystemExit("--max-reference-age-ms must be non-negative")
+        print(
+            format_stake_sweep(
+                run_stake_sweep(
+                    settings.db_path,
+                    cutoffs,
+                    stakes,
+                    execution_latency_ms=args.latency_ms,
                     max_opening_offset_ms=args.max_opening_offset_ms,
                     max_reference_age_ms=args.max_reference_age_ms,
                 )
