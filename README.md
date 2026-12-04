@@ -288,12 +288,13 @@ tailsweep verify-export reports/walk-forward-v1/walk_forward_manifest.json \
 ```bash
 tailsweep stake-sweep --cutoffs 60,30,10 --stakes 5,25,100 \
   --latency-ms 250 --max-reference-age-ms 1000 \
-  --bootstrap-samples 10000 --bootstrap-block-size 12 --seed 1729
+  --bootstrap-samples 10000 --bootstrap-block-size 12 --seed 1729 \
+  --min-roi-degradation-bps 50
 ```
 
-报告并列给出各 stake 的原始 eligible 数、共同样本数与保留率，以及共同样本上的完全成交率、平均资金使用率、份额加权滑点、成交成本加权 fee bps、PnL 和 ROI。最小的预设 stake 是固定基准；每个更大 stake 的 ROI 差值使用同一批按时间排序的市场做配对圆形移动区块 bootstrap，并报告 95% percentile 区间。较大 stake 的完全成交率或资金使用率下降，表示观察到的静态 asks 无法承载目标规模；滑点上升则表示需要吃入更差价位。
+报告并列给出各 stake 的原始 eligible 数、共同样本数与保留率，以及共同样本上的完全成交率、平均资金使用率、份额加权滑点、成交成本加权 fee bps、PnL 和 ROI。最小的预设 stake 是固定基准；每个更大 stake 的 ROI 差值使用同一批按时间排序的市场做配对圆形移动区块 bootstrap，并报告 95% percentile 区间。`p_degrade` 是 bootstrap 重采样中“基准 ROI 减去当前 stake ROI”超过预设 `--min-roi-degradation-bps` 的比例。较大 stake 的完全成交率或资金使用率下降，表示观察到的静态 asks 无法承载目标规模；滑点上升则表示需要吃入更差价位。
 
-该实验仍是 paper-trading 静态快照模拟，不估计排队、撤单、隐藏流动性、订单冲击或真实成交概率。stake 集合、区块长度和随机种子必须在查看结果前声明；共同样本少于 20 个市场时只作探索性描述。区间只刻画已观察共同市场的抽样不确定性，不修正市场选择偏差或 stake 集合的数据窥探；当区块长度不小于共同市场数时会明确警告区间退化。
+该实验仍是 paper-trading 静态快照模拟，不估计排队、撤单、隐藏流动性、订单冲击或真实成交概率。stake 集合、经济门槛、区块长度和随机种子必须在查看结果前声明；共同样本少于 20 个市场时只作探索性描述。区间只刻画已观察共同市场的抽样不确定性，不修正市场选择偏差或 stake 集合的数据窥探；当区块长度不小于共同市场数时会明确警告区间退化。`p_degrade` 是描述性 bootstrap 支持比例，不是后验概率、因果概率或传统 p 值。
 
 ## 延迟敏感性
 

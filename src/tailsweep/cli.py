@@ -72,6 +72,9 @@ def _parser() -> argparse.ArgumentParser:
     stake_sweep.add_argument("--bootstrap-samples", type=int, default=5_000)
     stake_sweep.add_argument("--bootstrap-block-size", type=int, default=1)
     stake_sweep.add_argument("--seed", type=int, default=1729)
+    stake_sweep.add_argument(
+        "--min-roi-degradation-bps", type=float, default=0.0
+    )
     stake_sweep.add_argument("--max-opening-offset-ms", type=int)
     stake_sweep.add_argument("--max-reference-age-ms", type=int)
     walk_forward = sub.add_parser(
@@ -173,10 +176,6 @@ def main() -> None:
             raise SystemExit("--bootstrap-block-size must be positive")
         if args.latency_ms < 0:
             raise SystemExit("--latency-ms must be non-negative")
-        if args.bootstrap_samples <= 0:
-            raise SystemExit("--bootstrap-samples must be positive")
-        if args.bootstrap_block_size <= 0:
-            raise SystemExit("--bootstrap-block-size must be positive")
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
         run = run_backtest_detailed(
@@ -238,6 +237,13 @@ def main() -> None:
             raise SystemExit("--bootstrap-samples must be positive")
         if args.bootstrap_block_size <= 0:
             raise SystemExit("--bootstrap-block-size must be positive")
+        if (
+            not math.isfinite(args.min_roi_degradation_bps)
+            or args.min_roi_degradation_bps < 0
+        ):
+            raise SystemExit(
+                "--min-roi-degradation-bps must be finite and non-negative"
+            )
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
         print(
@@ -252,6 +258,9 @@ def main() -> None:
                     bootstrap_samples=args.bootstrap_samples,
                     bootstrap_block_size=args.bootstrap_block_size,
                     seed=args.seed,
+                    minimum_roi_degradation=(
+                        args.min_roi_degradation_bps / 10_000
+                    ),
                 )
             )
         )

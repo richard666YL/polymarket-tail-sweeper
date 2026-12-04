@@ -127,6 +127,8 @@ class StakeSweepRow:
     roi_delta: float | None
     roi_delta_ci_low: float | None
     roi_delta_ci_high: float | None
+    minimum_roi_degradation: float
+    degradation_probability: float | None
     bootstrap_samples: int
     bootstrap_block_size: int
     seed: int
@@ -610,6 +612,7 @@ def run_stake_sweep(
     bootstrap_samples: int = 5_000,
     bootstrap_block_size: int = 1,
     seed: int = 1729,
+    minimum_roi_degradation: float = 0.0,
 ) -> list[StakeSweepRow]:
     """Compare paper stakes on common eligible market slugs."""
     unique_stakes = sorted(set(stakes))
@@ -621,6 +624,8 @@ def run_stake_sweep(
         raise ValueError("bootstrap_samples must be positive")
     if bootstrap_block_size <= 0:
         raise ValueError("bootstrap_block_size must be positive")
+    if not math.isfinite(minimum_roi_degradation) or minimum_roi_degradation < 0:
+        raise ValueError("minimum_roi_degradation must be finite and non-negative")
 
     runs = {
         stake: run_backtest_detailed(
@@ -673,7 +678,7 @@ def run_stake_sweep(
                 )
                 roi = pnl / spent if spent else None
                 if roi is None or baseline_roi is None:
-                    roi_delta = ci_low = ci_high = None
+                    roi_delta = ci_low = ci_high = degradation_probability = None
                 else:
                     roi_delta = roi - baseline_roi
                     ci_low, ci_high, _ = _paired_bootstrap_roi_delta(
@@ -682,6 +687,14 @@ def run_stake_sweep(
                         samples=bootstrap_samples,
                         block_size=bootstrap_block_size,
                         seed=f"{seed}:{source}:{cutoff}:{stake}:stake-delta",
+                    )
+                    _, _, degradation_probability = _paired_bootstrap_roi_delta(
+                        baseline_results,
+                        common_results,
+                        samples=bootstrap_samples,
+                        block_size=bootstrap_block_size,
+                        seed=f"{seed}:{source}:{cutoff}:{stake}:stake-degradation",
+                        threshold=minimum_roi_degradation,
                     )
                 rows.append(
                     StakeSweepRow(
@@ -733,6 +746,8 @@ def run_stake_sweep(
                         roi_delta=roi_delta,
                         roi_delta_ci_low=ci_low,
                         roi_delta_ci_high=ci_high,
+                        minimum_roi_degradation=minimum_roi_degradation,
+                        degradation_probability=degradation_probability,
                         bootstrap_samples=bootstrap_samples,
                         bootstrap_block_size=bootstrap_block_size,
                         seed=seed,
@@ -1718,7 +1733,7 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
         (
             "source  cutoff  stake  eligible  common  retained  full_fill  "
             "stake_use  slippage_bps  fee_bps  common_pnl  common_roi  "
-            "delta_vs_base          delta_95%_ci"
+            "delta_vs_base          delta_95%_ci  p_degrade"
         )
     ]
     for row in rows:
@@ -1759,11 +1774,17 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
             and row.roi_delta_ci_high is not None
             else "[    n/a,     n/a]"
         )
+        degradation_probability = (
+            f"{row.degradation_probability:>9.1%}"
+            if row.degradation_probability is not None
+            else f"{'n/a':>9}"
+        )
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.stake:>6.2f}  "
             f"{row.eligible_at_stake:>8}  {row.common_markets:>6}  {retained}  "
             f"{full_fill}  {stake_use}  {slippage}  {fee}  "
-            f"{row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}"
+            f"{row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}  "
+            f"{degradation_probability}"
         )
     lines.append(
         "Common support: every stake uses the same market slugs within each "
@@ -1792,9 +1813,13 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
         samples = sorted({row.bootstrap_samples for row in rows})
         block_sizes = sorted({row.bootstrap_block_size for row in rows})
         seeds = sorted({row.seed for row in rows})
+        degradation_bps = sorted(
+            {row.minimum_roi_degradation * 10_000 for row in rows}
+        )
         lines.append(
             f"Paired ROI delta bootstrap: baseline_stake={baselines}, "
-            f"samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
+            f"samples={samples}, block_sizes={block_sizes}, seeds={seeds}, "
+            f"degradation_hurdle_bps={degradation_bps}; "
             "ordered resampling unit=market slug."
         )
     return "\n".join(lines)

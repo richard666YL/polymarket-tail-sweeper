@@ -117,7 +117,10 @@ class BacktestTests(unittest.TestCase):
                     {
                         "asset_id": "up",
                         "bids": [{"price": "0.69", "size": "100"}],
-                        "asks": [{"price": "0.70", "size": "100"}],
+                        "asks": [
+                            {"price": "0.70", "size": "40"},
+                            {"price": "0.80", "size": "50"},
+                        ],
                     }
                 ],
             )
@@ -369,6 +372,7 @@ class BacktestTests(unittest.TestCase):
                 [100, 25, 100],
                 bootstrap_samples=100,
                 seed=42,
+                minimum_roi_degradation=0.005,
             )
             official_stakes = [
                 row for row in stake_sweep if row.source_kind == "official"
@@ -385,6 +389,9 @@ class BacktestTests(unittest.TestCase):
             )
             self.assertLess(official_stakes[1].mean_stake_utilization, 0.75)
             self.assertEqual(official_stakes[0].roi_delta, 0.0)
+            self.assertEqual(official_stakes[0].degradation_probability, 0.0)
+            self.assertLess(official_stakes[1].roi_delta, 0.0)
+            self.assertEqual(official_stakes[1].degradation_probability, 1.0)
             self.assertAlmostEqual(
                 official_stakes[1].roi_delta_ci_low,
                 official_stakes[1].roi_delta,
@@ -401,6 +408,8 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("delta_95%_ci", stake_report)
             self.assertIn("Degenerate bootstrap warning", stake_report)
             self.assertIn("samples=[100]", stake_report)
+            self.assertIn("p_degrade", stake_report)
+            self.assertIn("degradation_hurdle_bps=[50.0]", stake_report)
 
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):
@@ -426,6 +435,13 @@ class BacktestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_stake_sweep(
                 Path("unused.db"), [60], [25], bootstrap_block_size=0
+            )
+        with self.assertRaises(ValueError):
+            run_stake_sweep(
+                Path("unused.db"),
+                [60],
+                [25],
+                minimum_roi_degradation=-0.01,
             )
 
     def test_rejects_invalid_latency_bootstrap_configuration(self) -> None:
