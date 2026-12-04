@@ -28,6 +28,7 @@ from tailsweep.export import (
     database_sha256,
     detect_code_revision,
     verify_walk_forward_manifest,
+    write_stake_sweep_csv,
     write_walk_forward_export,
 )
 from tailsweep.fees import taker_fee
@@ -410,6 +411,32 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("samples=[100]", stake_report)
             self.assertIn("p_degrade", stake_report)
             self.assertIn("degradation_hurdle_bps=[50.0]", stake_report)
+
+            stake_csv = Path(directory) / "stake_sweep.csv"
+            repeated_csv = Path(directory) / "stake_sweep_repeated.csv"
+            export_kwargs = {
+                "software_version": "0.test",
+                "code_revision": "a" * 40,
+                "database_digest": database_sha256(path),
+                "requested_cutoffs": [60],
+                "requested_stakes": [100, 25, 100],
+                "execution_latency_ms": 0,
+                "max_opening_offset_ms": None,
+                "max_reference_age_ms": None,
+            }
+            write_stake_sweep_csv(
+                stake_sweep, stake_csv, **export_kwargs
+            )
+            write_stake_sweep_csv(
+                stake_sweep, repeated_csv, **export_kwargs
+            )
+            self.assertEqual(stake_csv.read_bytes(), repeated_csv.read_bytes())
+            with stake_csv.open(encoding="utf-8", newline="") as handle:
+                exported_rows = list(csv.DictReader(handle))
+            self.assertEqual(len(exported_rows), len(stake_sweep))
+            self.assertEqual(exported_rows[0]["software_version"], "0.test")
+            self.assertEqual(exported_rows[0]["requested_stakes"], "[25,100]")
+            self.assertNotIn("slug", exported_rows[0])
 
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):

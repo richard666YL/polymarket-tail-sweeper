@@ -12,7 +12,39 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from .backtest import WalkForwardFold, WalkForwardRun
+from .backtest import StakeSweepRow, WalkForwardFold, WalkForwardRun
+
+STAKE_SWEEP_FIELDS = [
+    "software_version",
+    "code_revision",
+    "database_sha256",
+    "requested_cutoffs",
+    "requested_stakes",
+    "execution_latency_ms",
+    "max_opening_offset_ms",
+    "max_reference_age_ms",
+    "source_kind",
+    "cutoff",
+    "stake",
+    "eligible_at_stake",
+    "common_markets",
+    "common_retention_rate",
+    "full_fill_rate",
+    "mean_stake_utilization",
+    "share_weighted_slippage_bps",
+    "cost_weighted_fee_bps",
+    "pnl",
+    "roi",
+    "baseline_stake",
+    "roi_delta",
+    "roi_delta_ci_low",
+    "roi_delta_ci_high",
+    "minimum_roi_degradation",
+    "degradation_probability",
+    "bootstrap_samples",
+    "bootstrap_block_size",
+    "seed",
+]
 
 FOLD_FIELDS = [
     "source_kind",
@@ -100,6 +132,51 @@ def file_sha256(path: Path) -> str:
 def database_sha256(path: Path) -> str:
     """Hash the exact SQLite input without exposing its contents or local path."""
     return file_sha256(path)
+
+
+def write_stake_sweep_csv(
+    rows: list[StakeSweepRow],
+    path: Path,
+    *,
+    software_version: str,
+    code_revision: str | None,
+    database_digest: str,
+    requested_cutoffs: list[int],
+    requested_stakes: list[float],
+    execution_latency_ms: int,
+    max_opening_offset_ms: int | None,
+    max_reference_age_ms: int | None,
+) -> Path:
+    """Write deterministic aggregate stake-sweep rows with input provenance."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "software_version": software_version,
+        "code_revision": code_revision or "",
+        "database_sha256": database_digest,
+        "requested_cutoffs": json.dumps(
+            sorted(set(requested_cutoffs)), separators=(",", ":")
+        ),
+        "requested_stakes": json.dumps(
+            sorted(set(requested_stakes)), separators=(",", ":")
+        ),
+        "execution_latency_ms": execution_latency_ms,
+        "max_opening_offset_ms": (
+            "" if max_opening_offset_ms is None else max_opening_offset_ms
+        ),
+        "max_reference_age_ms": (
+            "" if max_reference_age_ms is None else max_reference_age_ms
+        ),
+    }
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=STAKE_SWEEP_FIELDS, lineterminator="\n"
+        )
+        writer.writeheader()
+        for row in sorted(
+            rows, key=lambda item: (item.source_kind, item.cutoff, item.stake)
+        ):
+            writer.writerow(metadata | asdict(row))
+    return path
 
 
 def detect_code_revision(root: Path | None = None) -> str | None:

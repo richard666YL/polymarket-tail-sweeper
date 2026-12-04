@@ -28,6 +28,7 @@ from .export import (
     database_sha256,
     detect_code_revision,
     verify_walk_forward_manifest,
+    write_stake_sweep_csv,
     write_walk_forward_export,
 )
 from .storage import Store
@@ -77,6 +78,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     stake_sweep.add_argument("--max-opening-offset-ms", type=int)
     stake_sweep.add_argument("--max-reference-age-ms", type=int)
+    stake_sweep.add_argument(
+        "--export-csv", help="write deterministic aggregate stake-sweep CSV"
+    )
     walk_forward = sub.add_parser(
         "walk-forward", help="rolling out-of-sample cutoff evaluation"
     )
@@ -246,24 +250,33 @@ def main() -> None:
             )
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
-        print(
-            format_stake_sweep(
-                run_stake_sweep(
-                    settings.db_path,
-                    cutoffs,
-                    stakes,
-                    execution_latency_ms=args.latency_ms,
-                    max_opening_offset_ms=args.max_opening_offset_ms,
-                    max_reference_age_ms=args.max_reference_age_ms,
-                    bootstrap_samples=args.bootstrap_samples,
-                    bootstrap_block_size=args.bootstrap_block_size,
-                    seed=args.seed,
-                    minimum_roi_degradation=(
-                        args.min_roi_degradation_bps / 10_000
-                    ),
-                )
-            )
+        rows = run_stake_sweep(
+            settings.db_path,
+            cutoffs,
+            stakes,
+            execution_latency_ms=args.latency_ms,
+            max_opening_offset_ms=args.max_opening_offset_ms,
+            max_reference_age_ms=args.max_reference_age_ms,
+            bootstrap_samples=args.bootstrap_samples,
+            bootstrap_block_size=args.bootstrap_block_size,
+            seed=args.seed,
+            minimum_roi_degradation=(args.min_roi_degradation_bps / 10_000),
         )
+        print(format_stake_sweep(rows))
+        if args.export_csv:
+            export_path = write_stake_sweep_csv(
+                rows,
+                Path(args.export_csv),
+                software_version=__version__,
+                code_revision=detect_code_revision(),
+                database_digest=database_sha256(settings.db_path),
+                requested_cutoffs=cutoffs,
+                requested_stakes=stakes,
+                execution_latency_ms=args.latency_ms,
+                max_opening_offset_ms=args.max_opening_offset_ms,
+                max_reference_age_ms=args.max_reference_age_ms,
+            )
+            print(f"exported={export_path}")
     elif args.command == "walk-forward":
         cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
         if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):
