@@ -27,6 +27,7 @@ from tailsweep.export import (
     analysis_fingerprint,
     database_sha256,
     detect_code_revision,
+    stake_sweep_fingerprint,
     verify_walk_forward_manifest,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -414,6 +415,7 @@ class BacktestTests(unittest.TestCase):
 
             stake_csv = Path(directory) / "stake_sweep.csv"
             repeated_csv = Path(directory) / "stake_sweep_repeated.csv"
+            changed_csv = Path(directory) / "stake_sweep_changed.csv"
             export_kwargs = {
                 "software_version": "0.test",
                 "code_revision": "a" * 40,
@@ -431,9 +433,29 @@ class BacktestTests(unittest.TestCase):
                 stake_sweep, repeated_csv, **export_kwargs
             )
             self.assertEqual(stake_csv.read_bytes(), repeated_csv.read_bytes())
+            fingerprint = stake_sweep_fingerprint(
+                stake_sweep, **export_kwargs
+            )
+            changed_kwargs = export_kwargs | {"execution_latency_ms": 1}
+            changed_fingerprint = stake_sweep_fingerprint(
+                stake_sweep, **changed_kwargs
+            )
+            write_stake_sweep_csv(
+                stake_sweep, changed_csv, **changed_kwargs
+            )
+            self.assertRegex(fingerprint, r"^[0-9a-f]{64}$")
+            self.assertNotEqual(fingerprint, changed_fingerprint)
+            self.assertNotEqual(stake_csv.read_bytes(), changed_csv.read_bytes())
             with stake_csv.open(encoding="utf-8", newline="") as handle:
                 exported_rows = list(csv.DictReader(handle))
             self.assertEqual(len(exported_rows), len(stake_sweep))
+            self.assertEqual(exported_rows[0]["schema_version"], "1")
+            self.assertTrue(
+                all(
+                    row["analysis_fingerprint"] == fingerprint
+                    for row in exported_rows
+                )
+            )
             self.assertEqual(exported_rows[0]["software_version"], "0.test")
             self.assertEqual(exported_rows[0]["requested_stakes"], "[25,100]")
             self.assertNotIn("slug", exported_rows[0])

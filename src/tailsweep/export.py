@@ -15,6 +15,8 @@ from typing import Any
 from .backtest import StakeSweepRow, WalkForwardFold, WalkForwardRun
 
 STAKE_SWEEP_FIELDS = [
+    "schema_version",
+    "analysis_fingerprint",
     "software_version",
     "code_revision",
     "database_sha256",
@@ -45,6 +47,7 @@ STAKE_SWEEP_FIELDS = [
     "bootstrap_block_size",
     "seed",
 ]
+STAKE_SWEEP_SCHEMA_VERSION = 1
 
 FOLD_FIELDS = [
     "source_kind",
@@ -134,6 +137,46 @@ def database_sha256(path: Path) -> str:
     return file_sha256(path)
 
 
+def stake_sweep_fingerprint(
+    rows: list[StakeSweepRow],
+    *,
+    software_version: str,
+    code_revision: str | None,
+    database_digest: str,
+    requested_cutoffs: list[int],
+    requested_stakes: list[float],
+    execution_latency_ms: int,
+    max_opening_offset_ms: int | None,
+    max_reference_age_ms: int | None,
+) -> str:
+    """Hash canonical stake-sweep inputs and aggregate results."""
+    ordered_rows = sorted(
+        rows, key=lambda item: (item.source_kind, item.cutoff, item.stake)
+    )
+    payload = {
+        "schema_version": STAKE_SWEEP_SCHEMA_VERSION,
+        "software_version": software_version,
+        "code_revision": code_revision,
+        "database_sha256": database_digest,
+        "parameters": {
+            "requested_cutoffs": sorted(set(requested_cutoffs)),
+            "requested_stakes": sorted(set(requested_stakes)),
+            "execution_latency_ms": execution_latency_ms,
+            "max_opening_offset_ms": max_opening_offset_ms,
+            "max_reference_age_ms": max_reference_age_ms,
+        },
+        "rows": [asdict(row) for row in ordered_rows],
+    }
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
 def write_stake_sweep_csv(
     rows: list[StakeSweepRow],
     path: Path,
@@ -149,7 +192,20 @@ def write_stake_sweep_csv(
 ) -> Path:
     """Write deterministic aggregate stake-sweep rows with input provenance."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    fingerprint = stake_sweep_fingerprint(
+        rows,
+        software_version=software_version,
+        code_revision=code_revision,
+        database_digest=database_digest,
+        requested_cutoffs=requested_cutoffs,
+        requested_stakes=requested_stakes,
+        execution_latency_ms=execution_latency_ms,
+        max_opening_offset_ms=max_opening_offset_ms,
+        max_reference_age_ms=max_reference_age_ms,
+    )
     metadata = {
+        "schema_version": STAKE_SWEEP_SCHEMA_VERSION,
+        "analysis_fingerprint": fingerprint,
         "software_version": software_version,
         "code_revision": code_revision or "",
         "database_sha256": database_digest,
