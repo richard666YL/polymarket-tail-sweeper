@@ -299,6 +299,16 @@ tailsweep stake-sweep --cutoffs 60,30,10 --stakes 5,25,100 \
 
 `--export-csv` 写出确定性聚合表；每行重复保存 schema 版本、64 位 `analysis_fingerprint`、软件版本、代码 revision、数据库 SHA-256、完整 cutoff/stake 集合、延迟与时间对齐筛选参数，并包含报表中的 bootstrap 设置和经济门槛。fingerprint 对规范化参数和排序后的全部聚合结果行一起做 SHA-256：相同输入、代码与结果会产生相同标识，任一参数或结果变化都会改变标识，便于核对多个附件是否来自同一实验口径。它不是数字签名，也不会证明数据质量、代码正确性或统计显著性。导出不包含市场 slug、逐笔盘口、数据库路径或采集数据；相同输入与代码会产生字节一致的 CSV，便于申请材料复核而不泄露原始数据。
 
+可单独验证 CSV 的 schema、各行 provenance 一致性与完整结果指纹，并可选核对当时使用的只读数据库快照：
+
+```bash
+tailsweep verify-stake-export results/stake_sweep.csv
+tailsweep verify-stake-export results/stake_sweep.csv \
+  --database data/research-snapshot.db
+```
+
+成功时打印 fingerprint，以及数据库是 `verified` 还是 `not_checked`；列缺失、元数据不一致、参数或结果被修改、指纹不匹配、数据库哈希不一致都会失败。验证只读取聚合 CSV 和可选数据库，不连接市场、不恢复原始盘口，也不证明未被共同替换的 CSV 与数据库来自可信来源；正式引用仍应另外保留对应 commit。
+
 ## 延迟敏感性
 
 `--latency-ms` 模拟从信号形成到订单能够触达盘口的固定延迟，默认值为 `0`。即使延迟为零，执行也只会选择信号时刻或之后收到的第一份盘口，从而保持时间上的因果顺序。

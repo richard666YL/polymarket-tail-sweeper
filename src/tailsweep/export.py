@@ -4,6 +4,7 @@ import csv
 import hashlib
 import hmac
 import json
+import math
 import re
 import subprocess
 from dataclasses import asdict
@@ -48,6 +49,7 @@ STAKE_SWEEP_FIELDS = [
     "seed",
 ]
 STAKE_SWEEP_SCHEMA_VERSION = 1
+STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
 
 FOLD_FIELDS = [
     "source_kind",
@@ -233,6 +235,183 @@ def write_stake_sweep_csv(
         ):
             writer.writerow(metadata | asdict(row))
     return path
+
+
+def _stake_csv_int(value: str, field: str, *, optional: bool = False) -> int | None:
+    if optional and value == "":
+        return None
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"invalid integer field {field}") from exc
+
+
+def _stake_csv_float(
+    value: str, field: str, *, optional: bool = False
+) -> int | float | None:
+    if optional and value == "":
+        return None
+    if re.fullmatch(r"-?\d+", value):
+        return int(value)
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise ValueError(f"invalid numeric field {field}") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"non-finite numeric field {field}")
+    return parsed
+
+
+def verify_stake_sweep_csv(
+    path: Path, *, database_path: Path | None = None
+) -> tuple[str, bool]:
+    """Verify a stake-sweep CSV fingerprint and optional database snapshot."""
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if reader.fieldnames != STAKE_SWEEP_FIELDS:
+                raise ValueError("stake-sweep CSV schema mismatch")
+            raw_rows = list(reader)
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise ValueError(f"cannot read stake-sweep CSV: {exc}") from exc
+    if not raw_rows:
+        raise ValueError("stake-sweep CSV has no result rows")
+
+    metadata = {field: raw_rows[0][field] for field in STAKE_SWEEP_METADATA_FIELDS}
+    for row_number, raw_row in enumerate(raw_rows[1:], start=3):
+        if any(raw_row[field] != metadata[field] for field in STAKE_SWEEP_METADATA_FIELDS):
+            raise ValueError(f"inconsistent provenance metadata at row {row_number}")
+
+    schema_version = _stake_csv_int(metadata["schema_version"], "schema_version")
+    if schema_version != STAKE_SWEEP_SCHEMA_VERSION:
+        raise ValueError(f"unsupported stake-sweep schema_version {schema_version}")
+    fingerprint = metadata["analysis_fingerprint"]
+    if re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+        raise ValueError("invalid analysis_fingerprint")
+    database_digest = metadata["database_sha256"]
+    if re.fullmatch(r"[0-9a-f]{64}", database_digest) is None:
+        raise ValueError("invalid database_sha256")
+
+    try:
+        requested_cutoffs = json.loads(metadata["requested_cutoffs"])
+        requested_stakes = json.loads(metadata["requested_stakes"])
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid requested cutoff/stake JSON") from exc
+    if (
+        not isinstance(requested_cutoffs, list)
+        or not requested_cutoffs
+        or any(
+            not isinstance(value, int) or isinstance(value, bool)
+            for value in requested_cutoffs
+        )
+    ):
+        raise ValueError("requested_cutoffs must be a non-empty integer list")
+    if (
+        not isinstance(requested_stakes, list)
+        or not requested_stakes
+        or any(
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(float(value))
+            for value in requested_stakes
+        )
+    ):
+        raise ValueError("requested_stakes must be a non-empty finite numeric list")
+    if metadata["requested_cutoffs"] != json.dumps(
+        sorted(set(requested_cutoffs)), separators=(",", ":")
+    ) or metadata["requested_stakes"] != json.dumps(
+        sorted(set(requested_stakes)), separators=(",", ":")
+    ):
+        raise ValueError("requested cutoff/stake metadata is not canonical")
+
+    parsed_rows = [
+        StakeSweepRow(
+            source_kind=raw["source_kind"],
+            cutoff=_stake_csv_int(raw["cutoff"], "cutoff"),
+            stake=_stake_csv_float(raw["stake"], "stake"),
+            eligible_at_stake=_stake_csv_int(
+                raw["eligible_at_stake"], "eligible_at_stake"
+            ),
+            common_markets=_stake_csv_int(raw["common_markets"], "common_markets"),
+            common_retention_rate=_stake_csv_float(
+                raw["common_retention_rate"], "common_retention_rate", optional=True
+            ),
+            full_fill_rate=_stake_csv_float(
+                raw["full_fill_rate"], "full_fill_rate", optional=True
+            ),
+            mean_stake_utilization=_stake_csv_float(
+                raw["mean_stake_utilization"], "mean_stake_utilization", optional=True
+            ),
+            share_weighted_slippage_bps=_stake_csv_float(
+                raw["share_weighted_slippage_bps"],
+                "share_weighted_slippage_bps",
+                optional=True,
+            ),
+            cost_weighted_fee_bps=_stake_csv_float(
+                raw["cost_weighted_fee_bps"], "cost_weighted_fee_bps", optional=True
+            ),
+            pnl=_stake_csv_float(raw["pnl"], "pnl"),
+            roi=_stake_csv_float(raw["roi"], "roi", optional=True),
+            baseline_stake=_stake_csv_float(raw["baseline_stake"], "baseline_stake"),
+            roi_delta=_stake_csv_float(raw["roi_delta"], "roi_delta", optional=True),
+            roi_delta_ci_low=_stake_csv_float(
+                raw["roi_delta_ci_low"], "roi_delta_ci_low", optional=True
+            ),
+            roi_delta_ci_high=_stake_csv_float(
+                raw["roi_delta_ci_high"], "roi_delta_ci_high", optional=True
+            ),
+            minimum_roi_degradation=_stake_csv_float(
+                raw["minimum_roi_degradation"], "minimum_roi_degradation"
+            ),
+            degradation_probability=_stake_csv_float(
+                raw["degradation_probability"],
+                "degradation_probability",
+                optional=True,
+            ),
+            bootstrap_samples=_stake_csv_int(
+                raw["bootstrap_samples"], "bootstrap_samples"
+            ),
+            bootstrap_block_size=_stake_csv_int(
+                raw["bootstrap_block_size"], "bootstrap_block_size"
+            ),
+            seed=_stake_csv_int(raw["seed"], "seed"),
+        )
+        for raw in raw_rows
+    ]
+    calculated = stake_sweep_fingerprint(
+        parsed_rows,
+        software_version=metadata["software_version"],
+        code_revision=metadata["code_revision"] or None,
+        database_digest=database_digest,
+        requested_cutoffs=requested_cutoffs,
+        requested_stakes=requested_stakes,
+        execution_latency_ms=_stake_csv_int(
+            metadata["execution_latency_ms"], "execution_latency_ms"
+        ),
+        max_opening_offset_ms=_stake_csv_int(
+            metadata["max_opening_offset_ms"],
+            "max_opening_offset_ms",
+            optional=True,
+        ),
+        max_reference_age_ms=_stake_csv_int(
+            metadata["max_reference_age_ms"],
+            "max_reference_age_ms",
+            optional=True,
+        ),
+    )
+    if not hmac.compare_digest(fingerprint, calculated):
+        raise ValueError("analysis_fingerprint mismatch")
+
+    database_verified = False
+    if database_path is not None:
+        try:
+            actual_database_digest = database_sha256(database_path)
+        except OSError as exc:
+            raise ValueError(f"cannot read database snapshot: {exc}") from exc
+        if not hmac.compare_digest(database_digest, actual_database_digest):
+            raise ValueError("database_sha256 mismatch")
+        database_verified = True
+    return fingerprint, database_verified
 
 
 def detect_code_revision(root: Path | None = None) -> str | None:

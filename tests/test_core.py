@@ -28,6 +28,7 @@ from tailsweep.export import (
     database_sha256,
     detect_code_revision,
     stake_sweep_fingerprint,
+    verify_stake_sweep_csv,
     verify_walk_forward_manifest,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -459,6 +460,26 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(exported_rows[0]["software_version"], "0.test")
             self.assertEqual(exported_rows[0]["requested_stakes"], "[25,100]")
             self.assertNotIn("slug", exported_rows[0])
+
+            verified_fingerprint, database_verified = verify_stake_sweep_csv(
+                stake_csv, database_path=path
+            )
+            self.assertEqual(verified_fingerprint, fingerprint)
+            self.assertTrue(database_verified)
+
+            wrong_database = Path(directory) / "wrong.db"
+            wrong_database.write_bytes(b"different research snapshot")
+            with self.assertRaisesRegex(ValueError, "database_sha256 mismatch"):
+                verify_stake_sweep_csv(stake_csv, database_path=wrong_database)
+
+            exported_rows[0]["pnl"] = str(float(exported_rows[0]["pnl"]) + 1.0)
+            tampered_csv = Path(directory) / "stake_sweep_tampered.csv"
+            with tampered_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=list(exported_rows[0]))
+                writer.writeheader()
+                writer.writerows(exported_rows)
+            with self.assertRaisesRegex(ValueError, "analysis_fingerprint mismatch"):
+                verify_stake_sweep_csv(tampered_csv)
 
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):
