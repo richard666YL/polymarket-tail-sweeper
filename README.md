@@ -290,7 +290,8 @@ tailsweep stake-sweep --cutoffs 60,30,10 --stakes 5,25,100 \
   --latency-ms 250 --max-reference-age-ms 1000 \
   --bootstrap-samples 10000 --bootstrap-block-size 12 --seed 1729 \
   --min-roi-degradation-bps 50 \
-  --export-csv results/stake_sweep.csv
+  --export-csv results/stake_sweep.csv \
+  --export-svg results/stake_sweep.svg
 ```
 
 报告并列给出各 stake 的原始 eligible 数、共同样本数与保留率，以及共同样本上的完全成交率、平均资金使用率、份额加权滑点、成交成本加权 fee bps、PnL 和 ROI。最小的预设 stake 是固定基准；每个更大 stake 的 ROI 差值使用同一批按时间排序的市场做配对圆形移动区块 bootstrap，并报告 95% percentile 区间。`p_degrade` 是 bootstrap 重采样中“基准 ROI 减去当前 stake ROI”超过预设 `--min-roi-degradation-bps` 的比例。较大 stake 的完全成交率或资金使用率下降，表示观察到的静态 asks 无法承载目标规模；滑点上升则表示需要吃入更差价位。
@@ -308,6 +309,8 @@ tailsweep verify-stake-export results/stake_sweep.csv \
 ```
 
 成功时打印 fingerprint，以及数据库是 `verified` 还是 `not_checked`；列缺失、元数据不一致、参数或结果被修改、指纹不匹配、数据库哈希不一致都会失败。验证只读取聚合 CSV 和可选数据库，不连接市场、不恢复原始盘口，也不证明未被共同替换的 CSV 与数据库来自可信来源；正式引用仍应另外保留对应 commit。
+
+`--export-svg` 生成依赖零额外绘图库的确定性图表：横轴为预设 paper stake，纵轴为相对最小 stake 的共同样本 ROI 差值（bps），竖线为配对移动区块 bootstrap 95% 区间；每个点的 tooltip 同时披露共同市场数、完全成交率、资金使用率和 `p_degrade`。SVG 根节点保存同一 `analysis_fingerprint`，可与 CSV 对账，但图本身不替代 CSV 验证。负差值表示较大规模下观察到的 paper ROI 更差，不代表真实订单一定产生同等冲击；没有足够结果时图会明确显示空状态，不绘制模拟曲线。
 
 ## 延迟敏感性
 

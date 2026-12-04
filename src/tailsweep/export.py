@@ -110,6 +110,7 @@ LOO_FIELDS = [
 
 CHART_WIDTH = 960
 CHART_HEIGHT = 940
+STAKE_CHART_HEIGHT = 620
 SOURCE_COLORS = ["#176B87", "#9A4D00", "#5B4B8A", "#2E7D32"]
 CUTOFF_COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00"]
 DRAWDOWN_MARKERS = {
@@ -632,6 +633,266 @@ def _selection_data_attributes(fold: WalkForwardFold) -> str:
             ]
         )
     return " ".join(attributes)
+
+
+def write_stake_sweep_chart(
+    rows: list[StakeSweepRow],
+    path: Path,
+    *,
+    analysis_fingerprint: str | None = None,
+) -> Path:
+    """Render deterministic paired ROI effects across paper-stake levels."""
+    if analysis_fingerprint is not None and re.fullmatch(
+        r"[0-9a-f]{64}", analysis_fingerprint
+    ) is None:
+        raise ValueError("analysis_fingerprint must be 64 lowercase hex characters")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = sorted(rows, key=lambda row: (row.source_kind, row.cutoff, row.stake))
+    plottable = [row for row in ordered if row.roi_delta is not None]
+    fingerprint = analysis_fingerprint or "not_recorded"
+    title = "Paper-stake sensitivity on common market support"
+    description = (
+        "ROI change versus the smallest predeclared stake. Vertical bars are paired "
+        "95% circular moving-block bootstrap intervals; negative values indicate "
+        "worse paper-trading ROI at the larger stake."
+    )
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{CHART_WIDTH}" '
+            f'height="{STAKE_CHART_HEIGHT}" viewBox="0 0 {CHART_WIDTH} '
+            f'{STAKE_CHART_HEIGHT}" role="img" '
+            f'data-analysis-fingerprint="{fingerprint}" '
+            'aria-labelledby="stake-title stake-desc">'
+        ),
+        f'<title id="stake-title">{escape(title)}</title>',
+        f'<desc id="stake-desc">{escape(description)}</desc>',
+        '<rect width="100%" height="100%" fill="#FFFFFF"/>',
+        (
+            '<text x="60" y="42" font-family="sans-serif" font-size="23" '
+            f'font-weight="700" fill="#17202A">{escape(title)}</text>'
+        ),
+        (
+            '<text x="60" y="68" font-family="sans-serif" font-size="12" '
+            f'fill="#566573">{escape(description)}</text>'
+        ),
+    ]
+    if not plottable:
+        lines.extend(
+            [
+                (
+                    '<rect x="60" y="110" width="840" height="360" rx="8" '
+                    'fill="#F7F9F9" stroke="#CCD1D1"/>'
+                ),
+                (
+                    '<text x="480" y="275" text-anchor="middle" '
+                    'font-family="sans-serif" font-size="18" fill="#566573">'
+                    "No paired stake effects available</text>"
+                ),
+                (
+                    '<text x="480" y="306" text-anchor="middle" '
+                    'font-family="sans-serif" font-size="13" fill="#7B7D7D">'
+                    "No result values were imputed.</text>"
+                ),
+                "</svg>",
+            ]
+        )
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    groups: dict[tuple[str, int], list[StakeSweepRow]] = {}
+    for row in plottable:
+        groups.setdefault((row.source_kind, row.cutoff), []).append(row)
+    group_keys = sorted(groups)
+    stakes = sorted({row.stake for row in plottable})
+    plot_left, plot_right = 100.0, 900.0
+    plot_top, plot_bottom = 145.0, 500.0
+    if len(stakes) == 1:
+        x_positions = {stakes[0]: (plot_left + plot_right) / 2}
+    else:
+        x_positions = {
+            stake: plot_left
+            + index * (plot_right - plot_left) / (len(stakes) - 1)
+            for index, stake in enumerate(stakes)
+        }
+    y_values = [0.0]
+    for row in plottable:
+        y_values.append(row.roi_delta * 10_000)
+        if row.roi_delta_ci_low is not None:
+            y_values.append(row.roi_delta_ci_low * 10_000)
+        if row.roi_delta_ci_high is not None:
+            y_values.append(row.roi_delta_ci_high * 10_000)
+    raw_min, raw_max = min(y_values), max(y_values)
+    span = max(raw_max - raw_min, 10.0)
+    y_min, y_max = raw_min - span * 0.12, raw_max + span * 0.12
+
+    def y_position(value: float) -> float:
+        return plot_bottom - (value - y_min) * (plot_bottom - plot_top) / (y_max - y_min)
+
+    for tick_index in range(5):
+        tick_value = y_max - tick_index * (y_max - y_min) / 4
+        tick_y = y_position(tick_value)
+        lines.extend(
+            [
+                (
+                    f'<line x1="{plot_left:.2f}" y1="{tick_y:.2f}" '
+                    f'x2="{plot_right:.2f}" y2="{tick_y:.2f}" '
+                    'stroke="#E5E7E9" stroke-width="1"/>'
+                ),
+                (
+                    f'<text x="90" y="{tick_y + 4:.2f}" text-anchor="end" '
+                    'font-family="sans-serif" font-size="11" fill="#566573">'
+                    f"{tick_value:.1f}</text>"
+                ),
+            ]
+        )
+    zero_y = y_position(0.0)
+    lines.append(
+        f'<line x1="{plot_left:.2f}" y1="{zero_y:.2f}" '
+        f'x2="{plot_right:.2f}" y2="{zero_y:.2f}" '
+        'stroke="#5D6D7E" stroke-width="1.5" stroke-dasharray="5 3"/>'
+    )
+    lines.extend(
+        [
+            (
+                f'<line x1="{plot_left:.2f}" y1="{plot_top:.2f}" '
+                f'x2="{plot_left:.2f}" y2="{plot_bottom:.2f}" '
+                'stroke="#34495E" stroke-width="1.5"/>'
+            ),
+            (
+                f'<line x1="{plot_left:.2f}" y1="{plot_bottom:.2f}" '
+                f'x2="{plot_right:.2f}" y2="{plot_bottom:.2f}" '
+                'stroke="#34495E" stroke-width="1.5"/>'
+            ),
+        ]
+    )
+    for stake in stakes:
+        x_value = x_positions[stake]
+        lines.extend(
+            [
+                (
+                    f'<line x1="{x_value:.2f}" y1="{plot_bottom:.2f}" '
+                    f'x2="{x_value:.2f}" y2="{plot_bottom + 6:.2f}" '
+                    'stroke="#34495E"/>'
+                ),
+                (
+                    f'<text x="{x_value:.2f}" y="{plot_bottom + 23:.2f}" '
+                    'text-anchor="middle" font-family="sans-serif" font-size="11" '
+                    f'fill="#566573">{stake:g}</text>'
+                ),
+            ]
+        )
+    lines.extend(
+        [
+            (
+                '<text x="500" y="548" text-anchor="middle" '
+                'font-family="sans-serif" font-size="13" fill="#34495E">'
+                "Paper stake (USDC)</text>"
+            ),
+            (
+                '<text x="24" y="323" text-anchor="middle" '
+                'font-family="sans-serif" font-size="13" fill="#34495E" '
+                'transform="rotate(-90 24 323)">ROI delta vs baseline (bps)</text>'
+            ),
+        ]
+    )
+    for group_index, key in enumerate(group_keys):
+        source_kind, cutoff = key
+        color = CUTOFF_COLORS[group_index % len(CUTOFF_COLORS)]
+        group_rows = sorted(groups[key], key=lambda row: row.stake)
+        points = " ".join(
+            f"{x_positions[row.stake]:.2f},{y_position(row.roi_delta * 10_000):.2f}"
+            for row in group_rows
+        )
+        lines.append(
+            f'<polyline points="{points}" fill="none" stroke="{color}" '
+            'stroke-width="2"/>'
+        )
+        legend_x = 100 + (group_index % 3) * 265
+        legend_y = 94 + (group_index // 3) * 20
+        lines.extend(
+            [
+                (
+                    f'<line x1="{legend_x}" y1="{legend_y}" '
+                    f'x2="{legend_x + 24}" y2="{legend_y}" '
+                    f'stroke="{color}" stroke-width="3"/>'
+                ),
+                (
+                    f'<text x="{legend_x + 31}" y="{legend_y + 4}" '
+                    'font-family="sans-serif" font-size="11" fill="#34495E">'
+                    f"{escape(source_kind)} · {cutoff}s</text>"
+                ),
+            ]
+        )
+        for row in group_rows:
+            x_value = x_positions[row.stake]
+            point_y = y_position(row.roi_delta * 10_000)
+            low = row.roi_delta_ci_low if row.roi_delta_ci_low is not None else row.roi_delta
+            high = (
+                row.roi_delta_ci_high if row.roi_delta_ci_high is not None else row.roi_delta
+            )
+            low_y, high_y = y_position(low * 10_000), y_position(high * 10_000)
+            full_fill = "n/a" if row.full_fill_rate is None else f"{row.full_fill_rate:.1%}"
+            utilization = (
+                "n/a"
+                if row.mean_stake_utilization is None
+                else f"{row.mean_stake_utilization:.1%}"
+            )
+            degradation = (
+                "n/a"
+                if row.degradation_probability is None
+                else f"{row.degradation_probability:.3f}"
+            )
+            tooltip = (
+                f"{source_kind} cutoff {cutoff}s; stake {row.stake:g} USDC; "
+                f"ROI delta {row.roi_delta * 10_000:.1f} bps; 95% CI "
+                f"[{low * 10_000:.1f}, {high * 10_000:.1f}] bps; common markets "
+                f"{row.common_markets}; full fill {full_fill}; stake use {utilization}; "
+                f"p_degrade {degradation}"
+            )
+            lines.extend(
+                [
+                    (
+                        f'<g data-source-kind="{escape(source_kind)}" '
+                        f'data-cutoff="{cutoff}" data-stake="{row.stake:.12g}" '
+                        f'data-roi-delta="{row.roi_delta:.12g}" '
+                        f'data-common-markets="{row.common_markets}">'
+                    ),
+                    f"<title>{escape(tooltip)}</title>",
+                    (
+                        f'<line x1="{x_value:.2f}" y1="{high_y:.2f}" '
+                        f'x2="{x_value:.2f}" y2="{low_y:.2f}" '
+                        f'stroke="{color}" stroke-width="1.5"/>'
+                    ),
+                    (
+                        f'<line x1="{x_value - 5:.2f}" y1="{high_y:.2f}" '
+                        f'x2="{x_value + 5:.2f}" y2="{high_y:.2f}" '
+                        f'stroke="{color}" stroke-width="1.5"/>'
+                    ),
+                    (
+                        f'<line x1="{x_value - 5:.2f}" y1="{low_y:.2f}" '
+                        f'x2="{x_value + 5:.2f}" y2="{low_y:.2f}" '
+                        f'stroke="{color}" stroke-width="1.5"/>'
+                    ),
+                    (
+                        f'<circle cx="{x_value:.2f}" cy="{point_y:.2f}" r="4" '
+                        f'fill="{color}" stroke="#FFFFFF" stroke-width="1"/>'
+                    ),
+                    "</g>",
+                ]
+            )
+    lines.extend(
+        [
+            (
+                '<text x="60" y="590" font-family="sans-serif" font-size="11" '
+                'fill="#7B7D7D">Paired common-support estimates from static '
+                "paper-trading snapshots; not evidence of live execution.</text>"
+            ),
+            "</svg>",
+        ]
+    )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
 
 
 def write_walk_forward_chart(run: WalkForwardRun, path: Path) -> None:

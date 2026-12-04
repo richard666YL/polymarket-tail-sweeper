@@ -30,6 +30,7 @@ from tailsweep.export import (
     stake_sweep_fingerprint,
     verify_stake_sweep_csv,
     verify_walk_forward_manifest,
+    write_stake_sweep_chart,
     write_stake_sweep_csv,
     write_walk_forward_export,
 )
@@ -417,6 +418,8 @@ class BacktestTests(unittest.TestCase):
             stake_csv = Path(directory) / "stake_sweep.csv"
             repeated_csv = Path(directory) / "stake_sweep_repeated.csv"
             changed_csv = Path(directory) / "stake_sweep_changed.csv"
+            stake_chart = Path(directory) / "stake_sweep.svg"
+            repeated_chart = Path(directory) / "stake_sweep_repeated.svg"
             export_kwargs = {
                 "software_version": "0.test",
                 "code_revision": "a" * 40,
@@ -460,6 +463,24 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(exported_rows[0]["software_version"], "0.test")
             self.assertEqual(exported_rows[0]["requested_stakes"], "[25,100]")
             self.assertNotIn("slug", exported_rows[0])
+
+            write_stake_sweep_chart(
+                stake_sweep, stake_chart, analysis_fingerprint=fingerprint
+            )
+            write_stake_sweep_chart(
+                stake_sweep, repeated_chart, analysis_fingerprint=fingerprint
+            )
+            self.assertEqual(stake_chart.read_bytes(), repeated_chart.read_bytes())
+            chart_text = stake_chart.read_text(encoding="utf-8")
+            ET.fromstring(chart_text)
+            self.assertIn("Paper-stake sensitivity", chart_text)
+            self.assertIn(f'data-analysis-fingerprint="{fingerprint}"', chart_text)
+            self.assertIn('data-source-kind="official"', chart_text)
+            self.assertIn('data-cutoff="60"', chart_text)
+            self.assertIn('data-stake="100"', chart_text)
+            self.assertIn("95% CI", chart_text)
+            self.assertIn("p_degrade", chart_text)
+            self.assertNotIn("btc-updown-5m-1000", chart_text)
 
             verified_fingerprint, database_verified = verify_stake_sweep_csv(
                 stake_csv, database_path=path
