@@ -20,6 +20,7 @@ from tailsweep.backtest import (
     run_latency_sweep,
     run_stake_sweep,
     run_walk_forward,
+    summarize_calibration_bins,
     summarize_results,
 )
 from tailsweep.domain import Market
@@ -656,6 +657,21 @@ class StatisticalReportTests(unittest.TestCase):
             calibration_summary.calibration_gap,
         )
 
+        calibration_bins = summarize_calibration_bins(
+            [
+                self._result("a", -1, False, average_price=0.61),
+                self._result("b", 1, True, average_price=0.69),
+            ]
+        )
+        self.assertEqual(len(calibration_bins), 1)
+        self.assertEqual(calibration_bins[0].bin_index, 6)
+        self.assertEqual(calibration_bins[0].trades, 2)
+        self.assertAlmostEqual(calibration_bins[0].mean_implied_probability, 0.65)
+        self.assertAlmostEqual(calibration_bins[0].realized_hit_rate, 0.5)
+        self.assertAlmostEqual(calibration_bins[0].calibration_gap, -0.15)
+        with self.assertRaises(ValueError):
+            summarize_calibration_bins([], bin_count=0)
+
         wait_summary = summarize_results(
             [
                 self._result("a", 1, True, book_wait_ms=0),
@@ -719,6 +735,9 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("brier", report)
         self.assertIn("brier_95%_ci", report)
         self.assertIn("skill_vs_50", report)
+        self.assertIn("reliability_bins", report)
+        self.assertIn("[0.50,0.60)", report)
+        self.assertIn("empty bins are omitted", report)
         self.assertIn("market-weighted mean execution price", report)
         self.assertIn("wait_p50", report)
         self.assertIn("wait_p95", report)

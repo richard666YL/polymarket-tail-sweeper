@@ -72,6 +72,21 @@ class Summary:
 
 
 @dataclass(frozen=True)
+class CalibrationBin:
+    source_kind: str
+    cutoff: int
+    bin_index: int
+    bin_count: int
+    lower_probability: float
+    upper_probability: float
+    trades: int
+    mean_implied_probability: float
+    realized_hit_rate: float
+    calibration_gap: float
+    brier_score: float
+
+
+@dataclass(frozen=True)
 class Eligibility:
     source_kind: str
     cutoff: int
@@ -1589,6 +1604,44 @@ def summarize_results(
     return summaries
 
 
+def summarize_calibration_bins(
+    results: list[Result], *, bin_count: int = 10
+) -> list[CalibrationBin]:
+    """Aggregate observed execution probabilities into fixed-width reliability bins."""
+    if bin_count <= 0:
+        raise ValueError("bin_count must be positive")
+    grouped: dict[tuple[str, int, int], list[Result]] = {}
+    for row in results:
+        if not 0 <= row.average_price <= 1:
+            raise ValueError("average_price must be between zero and one")
+        bin_index = min(int(row.average_price * bin_count), bin_count - 1)
+        grouped.setdefault((row.source_kind, row.cutoff, bin_index), []).append(row)
+
+    summaries: list[CalibrationBin] = []
+    for (source_kind, cutoff, bin_index), rows in sorted(grouped.items()):
+        mean_probability = sum(row.average_price for row in rows) / len(rows)
+        hit_rate = sum(row.won for row in rows) / len(rows)
+        summaries.append(
+            CalibrationBin(
+                source_kind=source_kind,
+                cutoff=cutoff,
+                bin_index=bin_index,
+                bin_count=bin_count,
+                lower_probability=bin_index / bin_count,
+                upper_probability=(bin_index + 1) / bin_count,
+                trades=len(rows),
+                mean_implied_probability=mean_probability,
+                realized_hit_rate=hit_rate,
+                calibration_gap=hit_rate - mean_probability,
+                brier_score=sum(
+                    (row.average_price - float(row.won)) ** 2 for row in rows
+                )
+                / len(rows),
+            )
+        )
+    return summaries
+
+
 def format_report(
     results: list[Result],
     *,
@@ -1649,6 +1702,34 @@ def format_report(
             f"[{row.calibration_gap_ci_low:>7.1%}, "
             f"{row.calibration_gap_ci_high:>7.1%}]"
         )
+    calibration_bins = summarize_calibration_bins(results)
+    lines.extend(
+        [
+            "",
+            (
+                "reliability_bins source  cutoff  probability_bin  trades  "
+                "mean_fill_p  realized_hit  gap_hit_minus_p  brier"
+            ),
+        ]
+    )
+    for row in calibration_bins:
+        right_bracket = "]" if row.bin_index == row.bin_count - 1 else ")"
+        probability_bin = (
+            f"[{row.lower_probability:.2f},{row.upper_probability:.2f}"
+            f"{right_bracket}"
+        )
+        lines.append(
+            f"reliability_bins {row.source_kind:<8} {row.cutoff:>4}s  "
+            f"{probability_bin:>15}  {row.trades:>6}  "
+            f"{row.mean_implied_probability:>11.1%}  "
+            f"{row.realized_hit_rate:>12.1%}  {row.calibration_gap:>15.1%}  "
+            f"{row.brier_score:>5.3f}"
+        )
+    if any(row.trades < 10 for row in calibration_bins):
+        lines.append(
+            "Reliability-bin warning: observed bins with fewer than 10 markets are "
+            "descriptive only; empty bins are omitted rather than imputed."
+        )
     if any(row.trades < 20 for row in summaries):
         lines.append(
             "Exploratory warning: groups with fewer than 20 trades are too small for "
@@ -1686,6 +1767,11 @@ def format_report(
         "contract probability; gap is realized hit rate minus that price, Brier is "
         "mean squared probability error, skill_vs_50 is 1 - Brier / 0.25, and both "
         "intervals use the same circular moving-block bootstrap."
+    )
+    lines.append(
+        "Reliability bins: ten fixed [0.0, 0.1), ..., [0.9, 1.0] execution-price "
+        "intervals; only observed bins are printed and no bin-level confidence claim "
+        "is made."
     )
     lines.append(
         "Book wait: milliseconds from the configured signal+latency target to the "
