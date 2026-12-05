@@ -31,6 +31,7 @@ from tailsweep.export import (
     stake_sweep_fingerprint,
     verify_stake_sweep_csv,
     verify_walk_forward_manifest,
+    write_calibration_chart,
     write_stake_sweep_chart,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -671,6 +672,22 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertAlmostEqual(calibration_bins[0].calibration_gap, -0.15)
         with self.assertRaises(ValueError):
             summarize_calibration_bins([], bin_count=0)
+
+        with TemporaryDirectory() as directory:
+            first_chart = Path(directory) / "calibration.svg"
+            repeated_chart = Path(directory) / "calibration_repeated.svg"
+            write_calibration_chart(calibration_bins, first_chart)
+            write_calibration_chart(calibration_bins, repeated_chart)
+            self.assertEqual(first_chart.read_bytes(), repeated_chart.read_bytes())
+            chart_text = first_chart.read_text(encoding="utf-8")
+            ET.fromstring(chart_text)
+            self.assertIn("Execution-price reliability", chart_text)
+            self.assertIn("Mean execution-implied probability", chart_text)
+            self.assertIn("Realized hit rate", chart_text)
+            self.assertIn('data-bin-index="6"', chart_text)
+            self.assertIn('data-trades="2"', chart_text)
+            self.assertIn("Brier", chart_text)
+            self.assertNotIn("slug=", chart_text)
 
         wait_summary = summarize_results(
             [

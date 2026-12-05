@@ -20,6 +20,7 @@ from .backtest import (
     run_latency_sweep,
     run_stake_sweep,
     run_walk_forward,
+    summarize_calibration_bins,
 )
 from .collector import collect
 from .config import load_settings
@@ -30,6 +31,7 @@ from .export import (
     stake_sweep_fingerprint,
     verify_stake_sweep_csv,
     verify_walk_forward_manifest,
+    write_calibration_chart,
     write_stake_sweep_chart,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -56,6 +58,9 @@ def _parser() -> argparse.ArgumentParser:
     backtest.add_argument("--latency-ms", type=int, default=0)
     backtest.add_argument("--max-opening-offset-ms", type=int)
     backtest.add_argument("--max-reference-age-ms", type=int)
+    backtest.add_argument(
+        "--export-calibration-svg", help="write deterministic reliability diagram"
+    )
     latency_sweep = sub.add_parser(
         "latency-sweep", help="paired paper-trading latency sensitivity"
     )
@@ -224,6 +229,12 @@ def main() -> None:
         )
         print()
         print(format_eligibility_report(run.eligibility))
+        if args.export_calibration_svg:
+            calibration_path = write_calibration_chart(
+                summarize_calibration_bins(run.results),
+                Path(args.export_calibration_svg),
+            )
+            print(f"exported={calibration_path}")
     elif args.command == "latency-sweep":
         cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
         if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):

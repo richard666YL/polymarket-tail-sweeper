@@ -13,7 +13,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from .backtest import StakeSweepRow, WalkForwardFold, WalkForwardRun
+from .backtest import CalibrationBin, StakeSweepRow, WalkForwardFold, WalkForwardRun
 
 STAKE_SWEEP_FIELDS = [
     "schema_version",
@@ -111,6 +111,7 @@ LOO_FIELDS = [
 CHART_WIDTH = 960
 CHART_HEIGHT = 940
 STAKE_CHART_HEIGHT = 620
+CALIBRATION_CHART_HEIGHT = 680
 SOURCE_COLORS = ["#176B87", "#9A4D00", "#5B4B8A", "#2E7D32"]
 CUTOFF_COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00"]
 DRAWDOWN_MARKERS = {
@@ -633,6 +634,201 @@ def _selection_data_attributes(fold: WalkForwardFold) -> str:
             ]
         )
     return " ".join(attributes)
+
+
+def write_calibration_chart(rows: list[CalibrationBin], path: Path) -> Path:
+    """Render a deterministic execution-price reliability diagram."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = sorted(
+        rows, key=lambda row: (row.source_kind, row.cutoff, row.bin_index)
+    )
+    title = "Execution-price reliability by fixed probability bin"
+    description = (
+        "Mean paper-trading fill probability versus realized hit rate. The diagonal "
+        "is ideal calibration; marker area increases with observed market count."
+    )
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{CHART_WIDTH}" '
+            f'height="{CALIBRATION_CHART_HEIGHT}" viewBox="0 0 {CHART_WIDTH} '
+            f'{CALIBRATION_CHART_HEIGHT}" role="img" '
+            'aria-labelledby="calibration-title calibration-desc">'
+        ),
+        f'<title id="calibration-title">{escape(title)}</title>',
+        f'<desc id="calibration-desc">{escape(description)}</desc>',
+        '<rect width="100%" height="100%" fill="#FFFFFF"/>',
+        (
+            '<text x="60" y="43" font-family="sans-serif" font-size="23" '
+            f'font-weight="700" fill="#17202A">{escape(title)}</text>'
+        ),
+        (
+            '<text x="60" y="69" font-family="sans-serif" font-size="12" '
+            f'fill="#566573">{escape(description)}</text>'
+        ),
+    ]
+    if not ordered:
+        lines.extend(
+            [
+                (
+                    '<rect x="60" y="110" width="840" height="430" rx="8" '
+                    'fill="#F7F9F9" stroke="#CCD1D1"/>'
+                ),
+                (
+                    '<text x="480" y="310" text-anchor="middle" '
+                    'font-family="sans-serif" font-size="18" fill="#566573">'
+                    "No observed calibration bins</text>"
+                ),
+                (
+                    '<text x="480" y="340" text-anchor="middle" '
+                    'font-family="sans-serif" font-size="13" fill="#7B7D7D">'
+                    "No outcomes or probabilities were imputed.</text>"
+                ),
+                "</svg>",
+            ]
+        )
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    plot_left, plot_right = 110.0, 620.0
+    plot_top, plot_bottom = 110.0, 560.0
+
+    def x_position(value: float) -> float:
+        return plot_left + value * (plot_right - plot_left)
+
+    def y_position(value: float) -> float:
+        return plot_bottom - value * (plot_bottom - plot_top)
+
+    for tick_index in range(6):
+        value = tick_index / 5
+        x_value, y_value = x_position(value), y_position(value)
+        lines.extend(
+            [
+                (
+                    f'<line x1="{x_value:.2f}" y1="{plot_top:.2f}" '
+                    f'x2="{x_value:.2f}" y2="{plot_bottom:.2f}" '
+                    'stroke="#E5E7E9" stroke-width="1"/>'
+                ),
+                (
+                    f'<line x1="{plot_left:.2f}" y1="{y_value:.2f}" '
+                    f'x2="{plot_right:.2f}" y2="{y_value:.2f}" '
+                    'stroke="#E5E7E9" stroke-width="1"/>'
+                ),
+                (
+                    f'<text x="{x_value:.2f}" y="{plot_bottom + 22:.2f}" '
+                    'text-anchor="middle" font-family="sans-serif" font-size="11" '
+                    f'fill="#566573">{value:.1f}</text>'
+                ),
+                (
+                    f'<text x="{plot_left - 12:.2f}" y="{y_value + 4:.2f}" '
+                    'text-anchor="end" font-family="sans-serif" font-size="11" '
+                    f'fill="#566573">{value:.1f}</text>'
+                ),
+            ]
+        )
+    lines.extend(
+        [
+            (
+                f'<line x1="{plot_left:.2f}" y1="{plot_bottom:.2f}" '
+                f'x2="{plot_right:.2f}" y2="{plot_top:.2f}" '
+                'stroke="#5D6D7E" stroke-width="1.5" stroke-dasharray="6 4"/>'
+            ),
+            (
+                f'<line x1="{plot_left:.2f}" y1="{plot_top:.2f}" '
+                f'x2="{plot_left:.2f}" y2="{plot_bottom:.2f}" '
+                'stroke="#34495E" stroke-width="1.5"/>'
+            ),
+            (
+                f'<line x1="{plot_left:.2f}" y1="{plot_bottom:.2f}" '
+                f'x2="{plot_right:.2f}" y2="{plot_bottom:.2f}" '
+                'stroke="#34495E" stroke-width="1.5"/>'
+            ),
+            (
+                '<text x="365" y="614" text-anchor="middle" '
+                'font-family="sans-serif" font-size="13" fill="#34495E">'
+                "Mean execution-implied probability</text>"
+            ),
+            (
+                '<text x="25" y="335" text-anchor="middle" '
+                'font-family="sans-serif" font-size="13" fill="#34495E" '
+                'transform="rotate(-90 25 335)">Realized hit rate</text>'
+            ),
+        ]
+    )
+    groups: dict[tuple[str, int], list[CalibrationBin]] = {}
+    for row in ordered:
+        groups.setdefault((row.source_kind, row.cutoff), []).append(row)
+    for group_index, (key, group_rows) in enumerate(sorted(groups.items())):
+        source_kind, cutoff = key
+        color = CUTOFF_COLORS[group_index % len(CUTOFF_COLORS)]
+        legend_y = 125 + group_index * 24
+        lines.extend(
+            [
+                (
+                    f'<circle cx="674" cy="{legend_y}" r="5" fill="{color}"/>'
+                ),
+                (
+                    f'<text x="687" y="{legend_y + 4}" font-family="sans-serif" '
+                    'font-size="12" fill="#34495E">'
+                    f"{escape(source_kind)} · {cutoff}s</text>"
+                ),
+            ]
+        )
+        points = " ".join(
+            f"{x_position(row.mean_implied_probability):.2f},"
+            f"{y_position(row.realized_hit_rate):.2f}"
+            for row in group_rows
+        )
+        lines.append(
+            f'<polyline points="{points}" fill="none" stroke="{color}" '
+            'stroke-width="1.5" stroke-opacity="0.55"/>'
+        )
+        for row in group_rows:
+            x_value = x_position(row.mean_implied_probability)
+            y_value = y_position(row.realized_hit_rate)
+            radius = min(13.0, 4.0 + math.sqrt(row.trades))
+            right_bracket = "]" if row.bin_index == row.bin_count - 1 else ")"
+            bin_label = (
+                f"[{row.lower_probability:.2f}, {row.upper_probability:.2f}"
+                f"{right_bracket}"
+            )
+            tooltip = (
+                f"{source_kind} cutoff {cutoff}s; bin {bin_label}; markets "
+                f"{row.trades}; mean fill probability "
+                f"{row.mean_implied_probability:.1%}; realized hit "
+                f"{row.realized_hit_rate:.1%}; gap {row.calibration_gap:.1%}; "
+                f"Brier {row.brier_score:.3f}"
+            )
+            lines.extend(
+                [
+                    (
+                        f'<g data-source-kind="{escape(source_kind)}" '
+                        f'data-cutoff="{cutoff}" data-bin-index="{row.bin_index}" '
+                        f'data-trades="{row.trades}" '
+                        f'data-mean-fill-p="{row.mean_implied_probability:.12g}" '
+                        f'data-realized-hit="{row.realized_hit_rate:.12g}">'
+                    ),
+                    f"<title>{escape(tooltip)}</title>",
+                    (
+                        f'<circle cx="{x_value:.2f}" cy="{y_value:.2f}" '
+                        f'r="{radius:.2f}" fill="{color}" fill-opacity="0.78" '
+                        'stroke="#FFFFFF" stroke-width="1.5"/>'
+                    ),
+                    "</g>",
+                ]
+            )
+    lines.extend(
+        [
+            (
+                '<text x="60" y="653" font-family="sans-serif" font-size="11" '
+                'fill="#7B7D7D">Fixed ten-bin, market-weighted paper-trading '
+                "diagnostic; sparse bins are descriptive, not significance tests.</text>"
+            ),
+            "</svg>",
+        ]
+    )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
 
 
 def write_stake_sweep_chart(
