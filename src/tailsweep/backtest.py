@@ -51,6 +51,11 @@ class Summary:
     roi: float
     share_weighted_hit_rate: float
     break_even_hit_rate: float
+    mean_implied_probability: float
+    brier_score: float
+    calibration_gap: float
+    calibration_gap_ci_low: float
+    calibration_gap_ci_high: float
     median_book_wait_ms: float
     p95_book_wait_ms: float
     median_reference_age_ms: float
@@ -1421,6 +1426,25 @@ def _bootstrap_roi(
     return _percentile(rois, tail), _percentile(rois, 1 - tail)
 
 
+def _bootstrap_mean(
+    values: list[float],
+    *,
+    samples: int,
+    confidence: float,
+    block_size: int,
+    seed: str,
+) -> tuple[float, float]:
+    """Moving-block percentile interval for a time-ordered arithmetic mean."""
+    rng = random.Random(seed)
+    means: list[float] = []
+    for _ in range(samples):
+        indices = _resample_indices(len(values), block_size, rng)
+        means.append(sum(values[index] for index in indices) / len(indices))
+    means.sort()
+    tail = (1 - confidence) / 2
+    return _percentile(means, tail), _percentile(means, 1 - tail)
+
+
 def _paired_bootstrap_roi_delta(
     current: list[Result],
     baseline: list[Result],
@@ -1494,6 +1518,14 @@ def summarize_results(
             block_size=bootstrap_block_size,
             seed=f"{seed}:{source}:{cutoff}",
         )
+        calibration_values = [float(row.won) - row.average_price for row in rows]
+        calibration_low, calibration_high = _bootstrap_mean(
+            calibration_values,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:calibration:{source}:{cutoff}",
+        )
         summaries.append(
             Summary(
                 source_kind=source,
@@ -1507,6 +1539,19 @@ def summarize_results(
                     sum(row.shares for row in rows if row.won) / total_shares
                 ),
                 break_even_hit_rate=spent / total_shares,
+                mean_implied_probability=(
+                    sum(row.average_price for row in rows) / len(rows)
+                ),
+                brier_score=(
+                    sum(
+                        (row.average_price - float(row.won)) ** 2
+                        for row in rows
+                    )
+                    / len(rows)
+                ),
+                calibration_gap=sum(calibration_values) / len(calibration_values),
+                calibration_gap_ci_low=calibration_low,
+                calibration_gap_ci_high=calibration_high,
                 median_book_wait_ms=median(book_waits),
                 p95_book_wait_ms=_percentile(book_waits, 0.95),
                 median_reference_age_ms=median(reference_ages),
@@ -1573,6 +1618,24 @@ def format_report(
             f"{row.cost_weighted_fee_bps:>7.1f}  "
             f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
         )
+    lines.extend(
+        [
+            "",
+            (
+                "calibration source  cutoff  trades  mean_fill_p  realized_hit  "
+                "gap_hit_minus_p  brier  gap_95%_ci"
+            ),
+        ]
+    )
+    for row in summaries:
+        lines.append(
+            f"calibration {row.source_kind:<8} {row.cutoff:>4}s  "
+            f"{row.trades:>6}  {row.mean_implied_probability:>11.1%}  "
+            f"{row.wins / row.trades:>12.1%}  {row.calibration_gap:>15.1%}  "
+            f"{row.brier_score:>5.3f}  "
+            f"[{row.calibration_gap_ci_low:>7.1%}, "
+            f"{row.calibration_gap_ci_high:>7.1%}]"
+        )
     if any(row.trades < 20 for row in summaries):
         lines.append(
             "Exploratory warning: groups with fewer than 20 trades are too small for "
@@ -1604,6 +1667,12 @@ def format_report(
     lines.append(
         "Hit-rate hurdle: share_hit weights realized outcomes by filled shares; "
         "break_even is total spend including fees divided by total shares."
+    )
+    lines.append(
+        "Calibration: market-weighted mean execution price is treated as the chosen "
+        "contract probability; gap is realized hit rate minus that price, Brier is "
+        "mean squared probability error, and the gap interval uses the same circular "
+        "moving-block bootstrap."
     )
     lines.append(
         "Book wait: milliseconds from the configured signal+latency target to the "

@@ -564,6 +564,7 @@ class StatisticalReportTests(unittest.TestCase):
         book_wait_ms: int = 0,
         reference_age_ms: int = 0,
         opening_reference_offset_ms: int = 0,
+        average_price: float = 0.5,
     ) -> Result:
         return Result(
             slug=slug,
@@ -575,7 +576,7 @@ class StatisticalReportTests(unittest.TestCase):
             shares=25 + pnl if shares is None else shares,
             spent=spent,
             pnl=pnl,
-            average_price=0.5,
+            average_price=average_price,
             slippage_bps=slippage_bps,
             fee_bps=fee_bps,
             fully_filled=True,
@@ -624,6 +625,26 @@ class StatisticalReportTests(unittest.TestCase):
             hurdle_summary.share_weighted_hit_rate
             - hurdle_summary.break_even_hit_rate,
             hurdle_summary.pnl / 40,
+        )
+
+        calibration_summary = summarize_results(
+            [
+                self._result("a", 1, True, average_price=0.8),
+                self._result("b", -1, False, average_price=0.6),
+            ],
+            bootstrap_samples=100,
+            seed=42,
+        )[0]
+        self.assertAlmostEqual(calibration_summary.mean_implied_probability, 0.7)
+        self.assertAlmostEqual(calibration_summary.calibration_gap, -0.2)
+        self.assertAlmostEqual(calibration_summary.brier_score, 0.2)
+        self.assertLessEqual(
+            calibration_summary.calibration_gap_ci_low,
+            calibration_summary.calibration_gap,
+        )
+        self.assertGreaterEqual(
+            calibration_summary.calibration_gap_ci_high,
+            calibration_summary.calibration_gap,
         )
 
         wait_summary = summarize_results(
@@ -684,6 +705,10 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("fee_bps", report)
         self.assertIn("share_hit", report)
         self.assertIn("break_even", report)
+        self.assertIn("mean_fill_p", report)
+        self.assertIn("gap_hit_minus_p", report)
+        self.assertIn("brier", report)
+        self.assertIn("market-weighted mean execution price", report)
         self.assertIn("wait_p50", report)
         self.assertIn("wait_p95", report)
         self.assertIn("ref_p50", report)
