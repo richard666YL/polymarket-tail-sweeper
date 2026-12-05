@@ -53,6 +53,9 @@ class Summary:
     break_even_hit_rate: float
     mean_implied_probability: float
     brier_score: float
+    brier_ci_low: float
+    brier_ci_high: float
+    brier_skill_vs_50: float
     calibration_gap: float
     calibration_gap_ci_low: float
     calibration_gap_ci_high: float
@@ -1519,6 +1522,9 @@ def summarize_results(
             seed=f"{seed}:{source}:{cutoff}",
         )
         calibration_values = [float(row.won) - row.average_price for row in rows]
+        brier_values = [
+            (row.average_price - float(row.won)) ** 2 for row in rows
+        ]
         calibration_low, calibration_high = _bootstrap_mean(
             calibration_values,
             samples=bootstrap_samples,
@@ -1526,6 +1532,14 @@ def summarize_results(
             block_size=bootstrap_block_size,
             seed=f"{seed}:calibration:{source}:{cutoff}",
         )
+        brier_low, brier_high = _bootstrap_mean(
+            brier_values,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:brier:{source}:{cutoff}",
+        )
+        brier_score = sum(brier_values) / len(brier_values)
         summaries.append(
             Summary(
                 source_kind=source,
@@ -1542,13 +1556,10 @@ def summarize_results(
                 mean_implied_probability=(
                     sum(row.average_price for row in rows) / len(rows)
                 ),
-                brier_score=(
-                    sum(
-                        (row.average_price - float(row.won)) ** 2
-                        for row in rows
-                    )
-                    / len(rows)
-                ),
+                brier_score=brier_score,
+                brier_ci_low=brier_low,
+                brier_ci_high=brier_high,
+                brier_skill_vs_50=1 - brier_score / 0.25,
                 calibration_gap=sum(calibration_values) / len(calibration_values),
                 calibration_gap_ci_low=calibration_low,
                 calibration_gap_ci_high=calibration_high,
@@ -1623,7 +1634,7 @@ def format_report(
             "",
             (
                 "calibration source  cutoff  trades  mean_fill_p  realized_hit  "
-                "gap_hit_minus_p  brier  gap_95%_ci"
+                "gap_hit_minus_p  brier  brier_95%_ci  skill_vs_50  gap_95%_ci"
             ),
         ]
     )
@@ -1633,6 +1644,8 @@ def format_report(
             f"{row.trades:>6}  {row.mean_implied_probability:>11.1%}  "
             f"{row.wins / row.trades:>12.1%}  {row.calibration_gap:>15.1%}  "
             f"{row.brier_score:>5.3f}  "
+            f"[{row.brier_ci_low:>5.3f}, {row.brier_ci_high:>5.3f}]  "
+            f"{row.brier_skill_vs_50:>11.1%}  "
             f"[{row.calibration_gap_ci_low:>7.1%}, "
             f"{row.calibration_gap_ci_high:>7.1%}]"
         )
@@ -1671,8 +1684,8 @@ def format_report(
     lines.append(
         "Calibration: market-weighted mean execution price is treated as the chosen "
         "contract probability; gap is realized hit rate minus that price, Brier is "
-        "mean squared probability error, and the gap interval uses the same circular "
-        "moving-block bootstrap."
+        "mean squared probability error, skill_vs_50 is 1 - Brier / 0.25, and both "
+        "intervals use the same circular moving-block bootstrap."
     )
     lines.append(
         "Book wait: milliseconds from the configured signal+latency target to the "

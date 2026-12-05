@@ -638,6 +638,15 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertAlmostEqual(calibration_summary.mean_implied_probability, 0.7)
         self.assertAlmostEqual(calibration_summary.calibration_gap, -0.2)
         self.assertAlmostEqual(calibration_summary.brier_score, 0.2)
+        self.assertAlmostEqual(calibration_summary.brier_skill_vs_50, 0.2)
+        self.assertLessEqual(
+            calibration_summary.brier_ci_low,
+            calibration_summary.brier_score,
+        )
+        self.assertGreaterEqual(
+            calibration_summary.brier_ci_high,
+            calibration_summary.brier_score,
+        )
         self.assertLessEqual(
             calibration_summary.calibration_gap_ci_low,
             calibration_summary.calibration_gap,
@@ -708,6 +717,8 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("mean_fill_p", report)
         self.assertIn("gap_hit_minus_p", report)
         self.assertIn("brier", report)
+        self.assertIn("brier_95%_ci", report)
+        self.assertIn("skill_vs_50", report)
         self.assertIn("market-weighted mean execution price", report)
         self.assertIn("wait_p50", report)
         self.assertIn("wait_p95", report)
