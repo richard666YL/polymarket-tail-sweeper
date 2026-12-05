@@ -641,6 +641,14 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertAlmostEqual(calibration_summary.calibration_gap, -0.2)
         self.assertAlmostEqual(calibration_summary.brier_score, 0.2)
         self.assertAlmostEqual(calibration_summary.brier_skill_vs_50, 0.2)
+        self.assertAlmostEqual(
+            calibration_summary.expected_calibration_error,
+            0.4,
+        )
+        self.assertAlmostEqual(
+            calibration_summary.maximum_calibration_error,
+            0.6,
+        )
         self.assertLessEqual(
             calibration_summary.brier_ci_low,
             calibration_summary.brier_score,
@@ -752,6 +760,9 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("brier", report)
         self.assertIn("brier_95%_ci", report)
         self.assertIn("skill_vs_50", report)
+        self.assertIn("ece_10bin", report)
+        self.assertIn("mce_10bin", report)
+        self.assertIn("market-count-weighted mean absolute", report)
         self.assertIn("reliability_bins", report)
         self.assertIn("[0.50,0.60)", report)
         self.assertIn("empty bins are omitted", report)

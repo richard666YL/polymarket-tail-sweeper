@@ -56,6 +56,8 @@ class Summary:
     brier_ci_low: float
     brier_ci_high: float
     brier_skill_vs_50: float
+    expected_calibration_error: float
+    maximum_calibration_error: float
     calibration_gap: float
     calibration_gap_ci_low: float
     calibration_gap_ci_high: float
@@ -1555,6 +1557,14 @@ def summarize_results(
             seed=f"{seed}:brier:{source}:{cutoff}",
         )
         brier_score = sum(brier_values) / len(brier_values)
+        calibration_bins = summarize_calibration_bins(rows)
+        expected_calibration_error = sum(
+            bin_row.trades / len(rows) * abs(bin_row.calibration_gap)
+            for bin_row in calibration_bins
+        )
+        maximum_calibration_error = max(
+            abs(bin_row.calibration_gap) for bin_row in calibration_bins
+        )
         summaries.append(
             Summary(
                 source_kind=source,
@@ -1575,6 +1585,8 @@ def summarize_results(
                 brier_ci_low=brier_low,
                 brier_ci_high=brier_high,
                 brier_skill_vs_50=1 - brier_score / 0.25,
+                expected_calibration_error=expected_calibration_error,
+                maximum_calibration_error=maximum_calibration_error,
                 calibration_gap=sum(calibration_values) / len(calibration_values),
                 calibration_gap_ci_low=calibration_low,
                 calibration_gap_ci_high=calibration_high,
@@ -1687,7 +1699,8 @@ def format_report(
             "",
             (
                 "calibration source  cutoff  trades  mean_fill_p  realized_hit  "
-                "gap_hit_minus_p  brier  brier_95%_ci  skill_vs_50  gap_95%_ci"
+                "gap_hit_minus_p  brier  brier_95%_ci  skill_vs_50  "
+                "ece_10bin  mce_10bin  gap_95%_ci"
             ),
         ]
     )
@@ -1699,6 +1712,8 @@ def format_report(
             f"{row.brier_score:>5.3f}  "
             f"[{row.brier_ci_low:>5.3f}, {row.brier_ci_high:>5.3f}]  "
             f"{row.brier_skill_vs_50:>11.1%}  "
+            f"{row.expected_calibration_error:>9.1%}  "
+            f"{row.maximum_calibration_error:>9.1%}  "
             f"[{row.calibration_gap_ci_low:>7.1%}, "
             f"{row.calibration_gap_ci_high:>7.1%}]"
         )
@@ -1767,6 +1782,11 @@ def format_report(
         "contract probability; gap is realized hit rate minus that price, Brier is "
         "mean squared probability error, skill_vs_50 is 1 - Brier / 0.25, and both "
         "intervals use the same circular moving-block bootstrap."
+    )
+    lines.append(
+        "Calibration error: ece_10bin is the market-count-weighted mean absolute "
+        "bin gap and mce_10bin is the largest observed absolute bin gap; neither has "
+        "a bin-level confidence interval."
     )
     lines.append(
         "Reliability bins: ten fixed [0.0, 0.1), ..., [0.9, 1.0] execution-price "
