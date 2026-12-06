@@ -650,6 +650,14 @@ class StatisticalReportTests(unittest.TestCase):
             0.6,
         )
         self.assertLessEqual(
+            calibration_summary.expected_calibration_error_ci_low,
+            calibration_summary.expected_calibration_error,
+        )
+        self.assertGreaterEqual(
+            calibration_summary.expected_calibration_error_ci_high,
+            calibration_summary.expected_calibration_error,
+        )
+        self.assertLessEqual(
             calibration_summary.brier_ci_low,
             calibration_summary.brier_score,
         )
@@ -761,6 +769,7 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("brier_95%_ci", report)
         self.assertIn("skill_vs_50", report)
         self.assertIn("ece_10bin", report)
+        self.assertIn("ece_95%_ci", report)
         self.assertIn("mce_10bin", report)
         self.assertIn("market-count-weighted mean absolute", report)
         self.assertIn("reliability_bins", report)

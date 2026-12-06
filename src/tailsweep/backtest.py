@@ -57,6 +57,8 @@ class Summary:
     brier_ci_high: float
     brier_skill_vs_50: float
     expected_calibration_error: float
+    expected_calibration_error_ci_low: float
+    expected_calibration_error_ci_high: float
     maximum_calibration_error: float
     calibration_gap: float
     calibration_gap_ci_low: float
@@ -1465,6 +1467,39 @@ def _bootstrap_mean(
     return _percentile(means, tail), _percentile(means, 1 - tail)
 
 
+def _expected_calibration_error(
+    rows: list[Result], *, bin_count: int = 10
+) -> float:
+    """Market-weighted ECE for fixed-width execution-probability bins."""
+    gap_sums: dict[int, float] = {}
+    for row in rows:
+        bin_index = min(int(row.average_price * bin_count), bin_count - 1)
+        gap_sums[bin_index] = gap_sums.get(bin_index, 0.0) + (
+            float(row.won) - row.average_price
+        )
+    return sum(abs(gap_sum) for gap_sum in gap_sums.values()) / len(rows)
+
+
+def _bootstrap_expected_calibration_error(
+    rows: list[Result],
+    *,
+    samples: int,
+    confidence: float,
+    block_size: int,
+    seed: str,
+) -> tuple[float, float]:
+    """Moving-block percentile interval for fixed ten-bin ECE."""
+    rng = random.Random(seed)
+    errors: list[float] = []
+    for _ in range(samples):
+        indices = _resample_indices(len(rows), block_size, rng)
+        draw = [rows[index] for index in indices]
+        errors.append(_expected_calibration_error(draw))
+    errors.sort()
+    tail = (1 - confidence) / 2
+    return _percentile(errors, tail), _percentile(errors, 1 - tail)
+
+
 def _paired_bootstrap_roi_delta(
     current: list[Result],
     baseline: list[Result],
@@ -1565,6 +1600,13 @@ def summarize_results(
         maximum_calibration_error = max(
             abs(bin_row.calibration_gap) for bin_row in calibration_bins
         )
+        ece_low, ece_high = _bootstrap_expected_calibration_error(
+            rows,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:ece:{source}:{cutoff}",
+        )
         summaries.append(
             Summary(
                 source_kind=source,
@@ -1586,6 +1628,8 @@ def summarize_results(
                 brier_ci_high=brier_high,
                 brier_skill_vs_50=1 - brier_score / 0.25,
                 expected_calibration_error=expected_calibration_error,
+                expected_calibration_error_ci_low=ece_low,
+                expected_calibration_error_ci_high=ece_high,
                 maximum_calibration_error=maximum_calibration_error,
                 calibration_gap=sum(calibration_values) / len(calibration_values),
                 calibration_gap_ci_low=calibration_low,
@@ -1700,7 +1744,7 @@ def format_report(
             (
                 "calibration source  cutoff  trades  mean_fill_p  realized_hit  "
                 "gap_hit_minus_p  brier  brier_95%_ci  skill_vs_50  "
-                "ece_10bin  mce_10bin  gap_95%_ci"
+                "ece_10bin  ece_95%_ci  mce_10bin  gap_95%_ci"
             ),
         ]
     )
@@ -1713,6 +1757,8 @@ def format_report(
             f"[{row.brier_ci_low:>5.3f}, {row.brier_ci_high:>5.3f}]  "
             f"{row.brier_skill_vs_50:>11.1%}  "
             f"{row.expected_calibration_error:>9.1%}  "
+            f"[{row.expected_calibration_error_ci_low:>7.1%}, "
+            f"{row.expected_calibration_error_ci_high:>7.1%}]  "
             f"{row.maximum_calibration_error:>9.1%}  "
             f"[{row.calibration_gap_ci_low:>7.1%}, "
             f"{row.calibration_gap_ci_high:>7.1%}]"
@@ -1785,8 +1831,8 @@ def format_report(
     )
     lines.append(
         "Calibration error: ece_10bin is the market-count-weighted mean absolute "
-        "bin gap and mce_10bin is the largest observed absolute bin gap; neither has "
-        "a bin-level confidence interval."
+        "bin gap with a circular moving-block percentile interval; mce_10bin is the "
+        "largest observed absolute bin gap and remains descriptive."
     )
     lines.append(
         "Reliability bins: ten fixed [0.0, 0.1), ..., [0.9, 1.0] execution-price "
