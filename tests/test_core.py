@@ -23,6 +23,7 @@ from tailsweep.backtest import (
     summarize_calibration_bins,
     summarize_directional_calibration,
     summarize_results,
+    summarize_signal_benchmarks,
 )
 from tailsweep.domain import Market
 from tailsweep.export import (
@@ -707,6 +708,31 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertAlmostEqual(directional[0].brier_score, 0.36)
         self.assertAlmostEqual(directional[1].brier_score, 0.04)
 
+        benchmarks = summarize_signal_benchmarks(
+            [
+                self._result("a", 1, True, side="Up"),
+                self._result("b", 1, True, side="Down"),
+                self._result("c", 1, True, side="Down"),
+                self._result("d", -1, False, side="Up"),
+            ],
+            bootstrap_samples=100,
+            seed=42,
+        )[0]
+        self.assertEqual(benchmarks.trades, 4)
+        self.assertEqual(benchmarks.signal_up_rate, 0.5)
+        self.assertEqual(benchmarks.outcome_up_rate, 0.25)
+        self.assertEqual(benchmarks.signal_hit_rate, 0.75)
+        self.assertEqual(benchmarks.delta_vs_always_up, 0.5)
+        self.assertEqual(benchmarks.delta_vs_always_down, 0.0)
+        self.assertLessEqual(
+            benchmarks.delta_vs_always_up_ci_low,
+            benchmarks.delta_vs_always_up,
+        )
+        self.assertGreaterEqual(
+            benchmarks.delta_vs_always_up_ci_high,
+            benchmarks.delta_vs_always_up,
+        )
+
         with TemporaryDirectory() as directory:
             first_chart = Path(directory) / "calibration.svg"
             repeated_chart = Path(directory) / "calibration_repeated.svg"
@@ -793,6 +819,10 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("directional_calibration", report)
         self.assertIn("Directional-calibration warning", report)
         self.assertIn("selected Up and Down contracts", report)
+        self.assertIn("signal_benchmark", report)
+        self.assertIn("delta_vs_up_95%_ci", report)
+        self.assertIn("both fixed directions must be reported together", report)
+        self.assertIn("paired market-by-market", report)
         self.assertIn("reliability_bins", report)
         self.assertIn("[0.50,0.60)", report)
         self.assertIn("empty bins are omitted", report)

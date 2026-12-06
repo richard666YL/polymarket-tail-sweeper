@@ -105,6 +105,22 @@ class DirectionalCalibration:
 
 
 @dataclass(frozen=True)
+class SignalBenchmark:
+    source_kind: str
+    cutoff: int
+    trades: int
+    signal_up_rate: float
+    outcome_up_rate: float
+    signal_hit_rate: float
+    delta_vs_always_up: float
+    delta_vs_always_up_ci_low: float
+    delta_vs_always_up_ci_high: float
+    delta_vs_always_down: float
+    delta_vs_always_down_ci_low: float
+    delta_vs_always_down_ci_high: float
+
+
+@dataclass(frozen=True)
 class Eligibility:
     source_kind: str
     cutoff: int
@@ -1771,6 +1787,79 @@ def summarize_directional_calibration(
     return summaries
 
 
+def summarize_signal_benchmarks(
+    results: list[Result],
+    *,
+    bootstrap_samples: int = 5_000,
+    bootstrap_block_size: int = 1,
+    confidence: float = 0.95,
+    seed: int = 1729,
+) -> list[SignalBenchmark]:
+    """Compare signal accuracy with fixed Up and Down choices on paired markets."""
+    if bootstrap_samples <= 0:
+        raise ValueError("bootstrap_samples must be positive")
+    if bootstrap_block_size <= 0:
+        raise ValueError("bootstrap_block_size must be positive")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
+    summaries: list[SignalBenchmark] = []
+    keys = sorted({(row.source_kind, row.cutoff) for row in results})
+    for source_kind, cutoff in keys:
+        rows = sorted(
+            (
+                row
+                for row in results
+                if row.source_kind == source_kind and row.cutoff == cutoff
+            ),
+            key=lambda row: row.market_start_ts,
+        )
+        if any(row.side not in {"Up", "Down"} for row in rows):
+            raise ValueError("signal benchmark requires Up or Down sides")
+        actual_up = [
+            row.won if row.side == "Up" else not row.won for row in rows
+        ]
+        signal_hits = [float(row.won) for row in rows]
+        delta_vs_up = [
+            signal_hit - float(up)
+            for signal_hit, up in zip(signal_hits, actual_up)
+        ]
+        delta_vs_down = [
+            signal_hit - float(not up)
+            for signal_hit, up in zip(signal_hits, actual_up)
+        ]
+        up_low, up_high = _bootstrap_mean(
+            delta_vs_up,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:benchmark-up:{source_kind}:{cutoff}",
+        )
+        down_low, down_high = _bootstrap_mean(
+            delta_vs_down,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:benchmark-down:{source_kind}:{cutoff}",
+        )
+        summaries.append(
+            SignalBenchmark(
+                source_kind=source_kind,
+                cutoff=cutoff,
+                trades=len(rows),
+                signal_up_rate=sum(row.side == "Up" for row in rows) / len(rows),
+                outcome_up_rate=sum(actual_up) / len(rows),
+                signal_hit_rate=sum(signal_hits) / len(rows),
+                delta_vs_always_up=sum(delta_vs_up) / len(rows),
+                delta_vs_always_up_ci_low=up_low,
+                delta_vs_always_up_ci_high=up_high,
+                delta_vs_always_down=sum(delta_vs_down) / len(rows),
+                delta_vs_always_down_ci_low=down_low,
+                delta_vs_always_down_ci_high=down_high,
+            )
+        )
+    return summaries
+
+
 def format_report(
     results: list[Result],
     *,
@@ -1867,6 +1956,39 @@ def format_report(
             "Directional-calibration warning: side groups with fewer than 20 markets "
             "are exploratory and should not be compared as stable asymmetries."
         )
+    benchmark_rows = summarize_signal_benchmarks(
+        results,
+        bootstrap_samples=bootstrap_samples,
+        bootstrap_block_size=bootstrap_block_size,
+        confidence=0.95,
+        seed=seed,
+    )
+    lines.extend(
+        [
+            "",
+            (
+                "signal_benchmark source  cutoff  trades  signal_up  outcome_up  "
+                "signal_hit  delta_vs_up_95%_ci  delta_vs_down_95%_ci"
+            ),
+        ]
+    )
+    for row in benchmark_rows:
+        lines.append(
+            f"signal_benchmark {row.source_kind:<8} {row.cutoff:>4}s  "
+            f"{row.trades:>6}  {row.signal_up_rate:>9.1%}  "
+            f"{row.outcome_up_rate:>10.1%}  {row.signal_hit_rate:>10.1%}  "
+            f"{row.delta_vs_always_up:>7.1%} "
+            f"[{row.delta_vs_always_up_ci_low:>7.1%}, "
+            f"{row.delta_vs_always_up_ci_high:>7.1%}]  "
+            f"{row.delta_vs_always_down:>7.1%} "
+            f"[{row.delta_vs_always_down_ci_low:>7.1%}, "
+            f"{row.delta_vs_always_down_ci_high:>7.1%}]"
+        )
+    if any(row.trades < 20 for row in benchmark_rows):
+        lines.append(
+            "Signal-benchmark warning: groups with fewer than 20 paired markets are "
+            "exploratory; both fixed directions must be reported together."
+        )
     calibration_bins = summarize_calibration_bins(results)
     lines.extend(
         [
@@ -1942,6 +2064,11 @@ def format_report(
         "Directional calibration: the same market-weighted fill-price gap and Brier "
         "diagnostics are reported separately for the selected Up and Down contracts; "
         "gap intervals use the same time-ordered moving-block bootstrap."
+    )
+    lines.append(
+        "Signal benchmark: signal accuracy is paired market-by-market with fixed "
+        "always-Up and always-Down accuracy on the identical eligible sample; delta "
+        "intervals use the same time-ordered moving-block bootstrap and ignore PnL."
     )
     lines.append(
         "Reliability bins: ten fixed [0.0, 0.1), ..., [0.9, 1.0] execution-price "
