@@ -91,6 +91,20 @@ class CalibrationBin:
 
 
 @dataclass(frozen=True)
+class DirectionalCalibration:
+    source_kind: str
+    cutoff: int
+    side: str
+    trades: int
+    mean_implied_probability: float
+    realized_hit_rate: float
+    calibration_gap: float
+    calibration_gap_ci_low: float
+    calibration_gap_ci_high: float
+    brier_score: float
+
+
+@dataclass(frozen=True)
 class Eligibility:
     source_kind: str
     cutoff: int
@@ -1698,6 +1712,65 @@ def summarize_calibration_bins(
     return summaries
 
 
+def summarize_directional_calibration(
+    results: list[Result],
+    *,
+    bootstrap_samples: int = 5_000,
+    bootstrap_block_size: int = 1,
+    confidence: float = 0.95,
+    seed: int = 1729,
+) -> list[DirectionalCalibration]:
+    """Estimate execution-price calibration separately for chosen Up/Down sides."""
+    if bootstrap_samples <= 0:
+        raise ValueError("bootstrap_samples must be positive")
+    if bootstrap_block_size <= 0:
+        raise ValueError("bootstrap_block_size must be positive")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
+    summaries: list[DirectionalCalibration] = []
+    keys = sorted({(row.source_kind, row.cutoff, row.side) for row in results})
+    for source_kind, cutoff, side in keys:
+        rows = sorted(
+            (
+                row
+                for row in results
+                if row.source_kind == source_kind
+                and row.cutoff == cutoff
+                and row.side == side
+            ),
+            key=lambda row: row.market_start_ts,
+        )
+        probabilities = [row.average_price for row in rows]
+        outcomes = [float(row.won) for row in rows]
+        gap_values = [outcome - probability for outcome, probability in zip(outcomes, probabilities)]
+        gap_low, gap_high = _bootstrap_mean(
+            gap_values,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:direction:{source_kind}:{cutoff}:{side}",
+        )
+        summaries.append(
+            DirectionalCalibration(
+                source_kind=source_kind,
+                cutoff=cutoff,
+                side=side,
+                trades=len(rows),
+                mean_implied_probability=sum(probabilities) / len(rows),
+                realized_hit_rate=sum(outcomes) / len(rows),
+                calibration_gap=sum(gap_values) / len(rows),
+                calibration_gap_ci_low=gap_low,
+                calibration_gap_ci_high=gap_high,
+                brier_score=sum(
+                    (probability - outcome) ** 2
+                    for probability, outcome in zip(probabilities, outcomes)
+                )
+                / len(rows),
+            )
+        )
+    return summaries
+
+
 def format_report(
     results: list[Result],
     *,
@@ -1762,6 +1835,37 @@ def format_report(
             f"{row.maximum_calibration_error:>9.1%}  "
             f"[{row.calibration_gap_ci_low:>7.1%}, "
             f"{row.calibration_gap_ci_high:>7.1%}]"
+        )
+    directional_rows = summarize_directional_calibration(
+        results,
+        bootstrap_samples=bootstrap_samples,
+        bootstrap_block_size=bootstrap_block_size,
+        confidence=0.95,
+        seed=seed,
+    )
+    lines.extend(
+        [
+            "",
+            (
+                "directional_calibration source  cutoff  side  trades  mean_fill_p  "
+                "realized_hit  gap_hit_minus_p  brier  gap_95%_ci"
+            ),
+        ]
+    )
+    for row in directional_rows:
+        lines.append(
+            f"directional_calibration {row.source_kind:<8} {row.cutoff:>4}s  "
+            f"{row.side:>4}  {row.trades:>6}  "
+            f"{row.mean_implied_probability:>11.1%}  "
+            f"{row.realized_hit_rate:>12.1%}  {row.calibration_gap:>15.1%}  "
+            f"{row.brier_score:>5.3f}  "
+            f"[{row.calibration_gap_ci_low:>7.1%}, "
+            f"{row.calibration_gap_ci_high:>7.1%}]"
+        )
+    if any(row.trades < 20 for row in directional_rows):
+        lines.append(
+            "Directional-calibration warning: side groups with fewer than 20 markets "
+            "are exploratory and should not be compared as stable asymmetries."
         )
     calibration_bins = summarize_calibration_bins(results)
     lines.extend(
@@ -1833,6 +1937,11 @@ def format_report(
         "Calibration error: ece_10bin is the market-count-weighted mean absolute "
         "bin gap with a circular moving-block percentile interval; mce_10bin is the "
         "largest observed absolute bin gap and remains descriptive."
+    )
+    lines.append(
+        "Directional calibration: the same market-weighted fill-price gap and Brier "
+        "diagnostics are reported separately for the selected Up and Down contracts; "
+        "gap intervals use the same time-ordered moving-block bootstrap."
     )
     lines.append(
         "Reliability bins: ten fixed [0.0, 0.1), ..., [0.9, 1.0] execution-price "

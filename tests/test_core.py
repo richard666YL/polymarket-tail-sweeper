@@ -21,6 +21,7 @@ from tailsweep.backtest import (
     run_stake_sweep,
     run_walk_forward,
     summarize_calibration_bins,
+    summarize_directional_calibration,
     summarize_results,
 )
 from tailsweep.domain import Market
@@ -567,13 +568,14 @@ class StatisticalReportTests(unittest.TestCase):
         reference_age_ms: int = 0,
         opening_reference_offset_ms: int = 0,
         average_price: float = 0.5,
+        side: str = "Up",
     ) -> Result:
         return Result(
             slug=slug,
             market_start_ts=0,
             cutoff=60,
             source_kind="official",
-            side="Up",
+            side=side,
             won=won,
             shares=25 + pnl if shares is None else shares,
             spent=spent,
@@ -689,6 +691,22 @@ class StatisticalReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             summarize_calibration_bins([], bin_count=0)
 
+        directional = summarize_directional_calibration(
+            [
+                self._result("up", 1, True, average_price=0.8, side="Up"),
+                self._result(
+                    "down", -1, False, average_price=0.6, side="Down"
+                ),
+            ],
+            bootstrap_samples=100,
+            seed=42,
+        )
+        self.assertEqual([row.side for row in directional], ["Down", "Up"])
+        self.assertAlmostEqual(directional[0].calibration_gap, -0.6)
+        self.assertAlmostEqual(directional[1].calibration_gap, 0.2)
+        self.assertAlmostEqual(directional[0].brier_score, 0.36)
+        self.assertAlmostEqual(directional[1].brier_score, 0.04)
+
         with TemporaryDirectory() as directory:
             first_chart = Path(directory) / "calibration.svg"
             repeated_chart = Path(directory) / "calibration_repeated.svg"
@@ -772,6 +790,9 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("ece_95%_ci", report)
         self.assertIn("mce_10bin", report)
         self.assertIn("market-count-weighted mean absolute", report)
+        self.assertIn("directional_calibration", report)
+        self.assertIn("Directional-calibration warning", report)
+        self.assertIn("selected Up and Down contracts", report)
         self.assertIn("reliability_bins", report)
         self.assertIn("[0.50,0.60)", report)
         self.assertIn("empty bins are omitted", report)
