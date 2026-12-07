@@ -11,12 +11,14 @@ import websockets
 
 from . import __version__
 from .backtest import (
+    format_direction_economic_benchmark,
     format_eligibility_report,
     format_latency_sweep,
     format_report,
     format_stake_sweep,
     format_walk_forward,
     run_backtest_detailed,
+    run_direction_economic_benchmark,
     run_latency_sweep,
     run_stake_sweep,
     run_walk_forward,
@@ -60,6 +62,11 @@ def _parser() -> argparse.ArgumentParser:
     backtest.add_argument("--max-reference-age-ms", type=int)
     backtest.add_argument(
         "--export-calibration-svg", help="write deterministic reliability diagram"
+    )
+    backtest.add_argument(
+        "--economic-direction-benchmark",
+        action="store_true",
+        help="compare signal ROI with fixed Up/Down on common executable markets",
     )
     latency_sweep = sub.add_parser(
         "latency-sweep", help="paired paper-trading latency sensitivity"
@@ -229,6 +236,24 @@ def main() -> None:
         )
         print()
         print(format_eligibility_report(run.eligibility))
+        if args.economic_direction_benchmark:
+            print()
+            print(
+                format_direction_economic_benchmark(
+                    run_direction_economic_benchmark(
+                        settings.db_path,
+                        cutoffs,
+                        args.stake,
+                        signal_results=run.results,
+                        execution_latency_ms=args.latency_ms,
+                        max_opening_offset_ms=args.max_opening_offset_ms,
+                        max_reference_age_ms=args.max_reference_age_ms,
+                        bootstrap_samples=args.bootstrap_samples,
+                        bootstrap_block_size=args.bootstrap_block_size,
+                        seed=args.seed,
+                    )
+                )
+            )
         if args.export_calibration_svg:
             calibration_path = write_calibration_chart(
                 summarize_calibration_bins(run.results),

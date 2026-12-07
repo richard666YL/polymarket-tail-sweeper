@@ -121,6 +121,29 @@ class SignalBenchmark:
 
 
 @dataclass(frozen=True)
+class DirectionEconomicBenchmark:
+    source_kind: str
+    cutoff: int
+    signal_eligible: int
+    always_up_eligible: int
+    always_down_eligible: int
+    common_markets: int
+    signal_retention_rate: float | None
+    signal_roi: float | None
+    always_up_roi: float | None
+    always_down_roi: float | None
+    roi_delta_vs_up: float | None
+    roi_delta_vs_up_ci_low: float | None
+    roi_delta_vs_up_ci_high: float | None
+    roi_delta_vs_down: float | None
+    roi_delta_vs_down_ci_low: float | None
+    roi_delta_vs_down_ci_high: float | None
+    bootstrap_samples: int
+    bootstrap_block_size: int
+    seed: int
+
+
+@dataclass(frozen=True)
 class Eligibility:
     source_kind: str
     cutoff: int
@@ -387,11 +410,14 @@ def run_backtest_detailed(
     execution_latency_ms: int = 0,
     max_opening_offset_ms: int | None = None,
     max_reference_age_ms: int | None = None,
+    side_override: str | None = None,
 ) -> BacktestRun:
     if execution_latency_ms < 0:
         raise ValueError("execution_latency_ms must be non-negative")
     if max_reference_age_ms is not None and max_reference_age_ms < 0:
         raise ValueError("max_reference_age_ms must be non-negative")
+    if side_override not in {None, "Up", "Down"}:
+        raise ValueError("side_override must be Up, Down, or None")
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     results: list[Result] = []
@@ -446,7 +472,10 @@ def run_backtest_detailed(
                     ):
                         counter["excluded_reference_age"] += 1
                         continue
-                    side = "Up" if current["value"] >= opening["value"] else "Down"
+                    signal_side = (
+                        "Up" if current["value"] >= opening["value"] else "Down"
+                    )
+                    side = side_override or signal_side
                     execution_ms = target_ms + execution_latency_ms
                     book = db.execute(
                         """
@@ -1858,6 +1887,194 @@ def summarize_signal_benchmarks(
             )
         )
     return summaries
+
+
+def run_direction_economic_benchmark(
+    path: Path,
+    cutoffs: list[int],
+    stake: float,
+    *,
+    signal_results: list[Result] | None = None,
+    execution_latency_ms: int = 0,
+    max_opening_offset_ms: int | None = None,
+    max_reference_age_ms: int | None = None,
+    bootstrap_samples: int = 5_000,
+    bootstrap_block_size: int = 1,
+    seed: int = 1729,
+) -> list[DirectionEconomicBenchmark]:
+    """Compare signal PnL with fixed directions on their common executable markets."""
+    if bootstrap_samples <= 0:
+        raise ValueError("bootstrap_samples must be positive")
+    if bootstrap_block_size <= 0:
+        raise ValueError("bootstrap_block_size must be positive")
+    signal_rows = signal_results
+    if signal_rows is None:
+        signal_rows = run_backtest_detailed(
+            path,
+            cutoffs,
+            stake,
+            execution_latency_ms=execution_latency_ms,
+            max_opening_offset_ms=max_opening_offset_ms,
+            max_reference_age_ms=max_reference_age_ms,
+        ).results
+    fixed_up = run_backtest_detailed(
+        path,
+        cutoffs,
+        stake,
+        execution_latency_ms=execution_latency_ms,
+        max_opening_offset_ms=max_opening_offset_ms,
+        max_reference_age_ms=max_reference_age_ms,
+        side_override="Up",
+    ).results
+    fixed_down = run_backtest_detailed(
+        path,
+        cutoffs,
+        stake,
+        execution_latency_ms=execution_latency_ms,
+        max_opening_offset_ms=max_opening_offset_ms,
+        max_reference_age_ms=max_reference_age_ms,
+        side_override="Down",
+    ).results
+
+    benchmarks: list[DirectionEconomicBenchmark] = []
+    for source_kind in ("official", "proxy"):
+        for cutoff in sorted(set(cutoffs), reverse=True):
+            scenario_maps = []
+            for rows in (signal_rows, fixed_up, fixed_down):
+                scenario_maps.append(
+                    {
+                        row.slug: row
+                        for row in rows
+                        if row.source_kind == source_kind and row.cutoff == cutoff
+                    }
+                )
+            signal_map, up_map, down_map = scenario_maps
+            common_slugs = set(signal_map) & set(up_map) & set(down_map)
+            ordered_slugs = sorted(
+                common_slugs, key=lambda slug: signal_map[slug].market_start_ts
+            )
+            common_signal = [signal_map[slug] for slug in ordered_slugs]
+            common_up = [up_map[slug] for slug in ordered_slugs]
+            common_down = [down_map[slug] for slug in ordered_slugs]
+            common_count = len(ordered_slugs)
+            signal_roi = up_roi = down_roi = None
+            up_delta = up_low = up_high = None
+            down_delta = down_low = down_high = None
+            if common_count:
+                signal_roi = sum(row.pnl for row in common_signal) / sum(
+                    row.spent for row in common_signal
+                )
+                up_roi = sum(row.pnl for row in common_up) / sum(
+                    row.spent for row in common_up
+                )
+                down_roi = sum(row.pnl for row in common_down) / sum(
+                    row.spent for row in common_down
+                )
+                up_delta = signal_roi - up_roi
+                down_delta = signal_roi - down_roi
+                up_low, up_high, _ = _paired_bootstrap_roi_delta(
+                    common_signal,
+                    common_up,
+                    samples=bootstrap_samples,
+                    block_size=bootstrap_block_size,
+                    seed=f"{seed}:economic-up:{source_kind}:{cutoff}",
+                )
+                down_low, down_high, _ = _paired_bootstrap_roi_delta(
+                    common_signal,
+                    common_down,
+                    samples=bootstrap_samples,
+                    block_size=bootstrap_block_size,
+                    seed=f"{seed}:economic-down:{source_kind}:{cutoff}",
+                )
+            benchmarks.append(
+                DirectionEconomicBenchmark(
+                    source_kind=source_kind,
+                    cutoff=cutoff,
+                    signal_eligible=len(signal_map),
+                    always_up_eligible=len(up_map),
+                    always_down_eligible=len(down_map),
+                    common_markets=common_count,
+                    signal_retention_rate=(
+                        common_count / len(signal_map) if signal_map else None
+                    ),
+                    signal_roi=signal_roi,
+                    always_up_roi=up_roi,
+                    always_down_roi=down_roi,
+                    roi_delta_vs_up=up_delta,
+                    roi_delta_vs_up_ci_low=up_low,
+                    roi_delta_vs_up_ci_high=up_high,
+                    roi_delta_vs_down=down_delta,
+                    roi_delta_vs_down_ci_low=down_low,
+                    roi_delta_vs_down_ci_high=down_high,
+                    bootstrap_samples=bootstrap_samples,
+                    bootstrap_block_size=bootstrap_block_size,
+                    seed=seed,
+                )
+            )
+    return benchmarks
+
+
+def format_direction_economic_benchmark(
+    rows: list[DirectionEconomicBenchmark],
+) -> str:
+    """Format the common-support fixed-direction execution benchmark."""
+    def percentage(value: float | None) -> str:
+        return "n/a" if value is None else f"{value:.1%}"
+
+    def interval(low: float | None, high: float | None) -> str:
+        if low is None or high is None:
+            return "n/a"
+        return f"[{low:.1%}, {high:.1%}]"
+
+    lines = [
+        (
+            "economic_direction source cutoff signal_n up_n down_n common retained "
+            "signal_roi up_roi down_roi delta_vs_up_95%_ci delta_vs_down_95%_ci"
+        )
+    ]
+    for row in rows:
+        lines.append(
+            f"economic_direction {row.source_kind:<8} {row.cutoff:>4}s "
+            f"{row.signal_eligible:>8} {row.always_up_eligible:>4} "
+            f"{row.always_down_eligible:>6} {row.common_markets:>6} "
+            f"{percentage(row.signal_retention_rate):>8} "
+            f"{percentage(row.signal_roi):>10} {percentage(row.always_up_roi):>7} "
+            f"{percentage(row.always_down_roi):>9} "
+            f"{percentage(row.roi_delta_vs_up):>7} "
+            f"{interval(row.roi_delta_vs_up_ci_low, row.roi_delta_vs_up_ci_high):>16} "
+            f"{percentage(row.roi_delta_vs_down):>7} "
+            f"{interval(row.roi_delta_vs_down_ci_low, row.roi_delta_vs_down_ci_high):>16}"
+        )
+    if any(row.common_markets < 20 for row in rows):
+        lines.append(
+            "Economic-direction warning: common samples below 20 markets are "
+            "exploratory; zero common markets are reported as n/a, not imputed."
+        )
+    if any(
+        0 < row.common_markets <= row.bootstrap_block_size for row in rows
+    ):
+        lines.append(
+            "Degenerate bootstrap warning: block_size >= common markets for at "
+            "least one row, so its interval cannot estimate sampling uncertainty."
+        )
+    if rows:
+        first = rows[0]
+        lines.append(
+            "Paired ROI intervals: circular moving-block percentile bootstrap, 95%, "
+            f"samples={first.bootstrap_samples}, block_size={first.bootstrap_block_size}, "
+            f"seed={first.seed}."
+        )
+    lines.append(
+        "Common support: signal, always-Up, and always-Down must all have an "
+        "executable observed book for the same market; the two fixed directions are "
+        "predeclared and reported together."
+    )
+    lines.append(
+        "Execution scope: observed asks, depth, slippage, and crypto taker fees are "
+        "replayed as paper trades; no queue position, cancellation, hidden liquidity, "
+        "market impact, or real order placement is modeled."
+    )
+    return "\n".join(lines)
 
 
 def format_report(

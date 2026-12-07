@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from tailsweep.backtest import (
     Eligibility,
     Result,
+    format_direction_economic_benchmark,
     format_eligibility_report,
     format_latency_sweep,
     format_report,
@@ -17,6 +18,7 @@ from tailsweep.backtest import (
     format_walk_forward,
     run_backtest,
     run_backtest_detailed,
+    run_direction_economic_benchmark,
     run_latency_sweep,
     run_stake_sweep,
     run_walk_forward,
@@ -129,7 +131,12 @@ class BacktestTests(unittest.TestCase):
                             {"price": "0.70", "size": "40"},
                             {"price": "0.80", "size": "50"},
                         ],
-                    }
+                    },
+                    {
+                        "asset_id": "down",
+                        "bids": [{"price": "0.19", "size": "100"}],
+                        "asks": [{"price": "0.20", "size": "100"}],
+                    },
                 ],
             )
             store.add_books(
@@ -140,7 +147,12 @@ class BacktestTests(unittest.TestCase):
                         "asset_id": "up",
                         "bids": [{"price": "0.79", "size": "100"}],
                         "asks": [{"price": "0.80", "size": "100"}],
-                    }
+                    },
+                    {
+                        "asset_id": "down",
+                        "bids": [{"price": "0.24", "size": "100"}],
+                        "asks": [{"price": "0.25", "size": "100"}],
+                    },
                 ],
             )
             missing_book_market = Market(
@@ -210,6 +222,47 @@ class BacktestTests(unittest.TestCase):
                 + official.missing_book
                 + official.no_fill,
             )
+
+            economic = run_direction_economic_benchmark(
+                path,
+                [60],
+                25,
+                signal_results=detailed.results,
+                bootstrap_samples=100,
+                bootstrap_block_size=2,
+                seed=42,
+            )
+            economic_official = next(
+                row for row in economic if row.source_kind == "official"
+            )
+            self.assertEqual(economic_official.signal_eligible, 1)
+            self.assertEqual(economic_official.always_up_eligible, 1)
+            self.assertEqual(economic_official.always_down_eligible, 1)
+            self.assertEqual(economic_official.common_markets, 1)
+            self.assertEqual(economic_official.signal_retention_rate, 1.0)
+            self.assertEqual(
+                economic_official.signal_roi, economic_official.always_up_roi
+            )
+            self.assertEqual(economic_official.roi_delta_vs_up, 0.0)
+            self.assertGreater(economic_official.roi_delta_vs_down, 0.0)
+            self.assertAlmostEqual(
+                economic_official.roi_delta_vs_down_ci_low,
+                economic_official.roi_delta_vs_down,
+            )
+            self.assertAlmostEqual(
+                economic_official.roi_delta_vs_down_ci_high,
+                economic_official.roi_delta_vs_down,
+            )
+            economic_proxy = next(
+                row for row in economic if row.source_kind == "proxy"
+            )
+            self.assertEqual(economic_proxy.common_markets, 0)
+            self.assertIsNone(economic_proxy.signal_roi)
+            economic_report = format_direction_economic_benchmark(economic)
+            self.assertIn("economic_direction", economic_report)
+            self.assertIn("Common support", economic_report)
+            self.assertIn("observed asks, depth, slippage", economic_report)
+            self.assertIn("Degenerate bootstrap warning", economic_report)
             quality_report = format_eligibility_report(detailed.eligibility)
             self.assertIn("missing_book", quality_report)
             self.assertIn("partial_fills", quality_report)
@@ -511,6 +564,14 @@ class BacktestTests(unittest.TestCase):
             run_backtest_detailed(Path("unused.db"), [60], 25, execution_latency_ms=-1)
         with self.assertRaises(ValueError):
             run_backtest_detailed(Path("unused.db"), [60], 25, max_reference_age_ms=-1)
+        with self.assertRaises(ValueError):
+            run_backtest_detailed(
+                Path("unused.db"), [60], 25, side_override="Left"
+            )
+        with self.assertRaises(ValueError):
+            run_direction_economic_benchmark(
+                Path("unused.db"), [60], 25, bootstrap_samples=0
+            )
 
     def test_rejects_empty_latency_sweep(self) -> None:
         with self.assertRaises(ValueError):
