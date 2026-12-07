@@ -138,6 +138,9 @@ class DirectionEconomicBenchmark:
     roi_delta_vs_down: float | None
     roi_delta_vs_down_ci_low: float | None
     roi_delta_vs_down_ci_high: float | None
+    minimum_roi_improvement: float
+    up_hurdle_exceedance_rate: float | None
+    down_hurdle_exceedance_rate: float | None
     bootstrap_samples: int
     bootstrap_block_size: int
     seed: int
@@ -1901,12 +1904,18 @@ def run_direction_economic_benchmark(
     bootstrap_samples: int = 5_000,
     bootstrap_block_size: int = 1,
     seed: int = 1729,
+    minimum_roi_improvement: float = 0.0,
 ) -> list[DirectionEconomicBenchmark]:
     """Compare signal PnL with fixed directions on their common executable markets."""
     if bootstrap_samples <= 0:
         raise ValueError("bootstrap_samples must be positive")
     if bootstrap_block_size <= 0:
         raise ValueError("bootstrap_block_size must be positive")
+    if (
+        not math.isfinite(minimum_roi_improvement)
+        or minimum_roi_improvement < 0
+    ):
+        raise ValueError("minimum_roi_improvement must be finite and non-negative")
     signal_rows = signal_results
     if signal_rows is None:
         signal_rows = run_backtest_detailed(
@@ -1960,6 +1969,7 @@ def run_direction_economic_benchmark(
             signal_roi = up_roi = down_roi = None
             up_delta = up_low = up_high = None
             down_delta = down_low = down_high = None
+            up_support = down_support = None
             if common_count:
                 signal_roi = sum(row.pnl for row in common_signal) / sum(
                     row.spent for row in common_signal
@@ -1972,19 +1982,21 @@ def run_direction_economic_benchmark(
                 )
                 up_delta = signal_roi - up_roi
                 down_delta = signal_roi - down_roi
-                up_low, up_high, _ = _paired_bootstrap_roi_delta(
+                up_low, up_high, up_support = _paired_bootstrap_roi_delta(
                     common_signal,
                     common_up,
                     samples=bootstrap_samples,
                     block_size=bootstrap_block_size,
                     seed=f"{seed}:economic-up:{source_kind}:{cutoff}",
+                    threshold=minimum_roi_improvement,
                 )
-                down_low, down_high, _ = _paired_bootstrap_roi_delta(
+                down_low, down_high, down_support = _paired_bootstrap_roi_delta(
                     common_signal,
                     common_down,
                     samples=bootstrap_samples,
                     block_size=bootstrap_block_size,
                     seed=f"{seed}:economic-down:{source_kind}:{cutoff}",
+                    threshold=minimum_roi_improvement,
                 )
             benchmarks.append(
                 DirectionEconomicBenchmark(
@@ -2006,6 +2018,9 @@ def run_direction_economic_benchmark(
                     roi_delta_vs_down=down_delta,
                     roi_delta_vs_down_ci_low=down_low,
                     roi_delta_vs_down_ci_high=down_high,
+                    minimum_roi_improvement=minimum_roi_improvement,
+                    up_hurdle_exceedance_rate=up_support,
+                    down_hurdle_exceedance_rate=down_support,
                     bootstrap_samples=bootstrap_samples,
                     bootstrap_block_size=bootstrap_block_size,
                     seed=seed,
@@ -2029,7 +2044,8 @@ def format_direction_economic_benchmark(
     lines = [
         (
             "economic_direction source cutoff signal_n up_n down_n common retained "
-            "signal_roi up_roi down_roi delta_vs_up_95%_ci delta_vs_down_95%_ci"
+            "signal_roi up_roi down_roi delta_vs_up_95%_ci p_clear_up "
+            "delta_vs_down_95%_ci p_clear_down"
         )
     ]
     for row in rows:
@@ -2042,8 +2058,10 @@ def format_direction_economic_benchmark(
             f"{percentage(row.always_down_roi):>9} "
             f"{percentage(row.roi_delta_vs_up):>7} "
             f"{interval(row.roi_delta_vs_up_ci_low, row.roi_delta_vs_up_ci_high):>16} "
+            f"{percentage(row.up_hurdle_exceedance_rate):>10} "
             f"{percentage(row.roi_delta_vs_down):>7} "
-            f"{interval(row.roi_delta_vs_down_ci_low, row.roi_delta_vs_down_ci_high):>16}"
+            f"{interval(row.roi_delta_vs_down_ci_low, row.roi_delta_vs_down_ci_high):>16} "
+            f"{percentage(row.down_hurdle_exceedance_rate):>12}"
         )
     if any(row.common_markets < 20 for row in rows):
         lines.append(
@@ -2064,6 +2082,11 @@ def format_direction_economic_benchmark(
             f"samples={first.bootstrap_samples}, block_size={first.bootstrap_block_size}, "
             f"seed={first.seed}."
         )
+        lines.append(
+            "Economic hurdle: p_clear is the share of paired bootstrap draws whose "
+            "signal ROI improvement strictly exceeds the predeclared threshold, "
+            f"hurdle_bps={first.minimum_roi_improvement * 10_000:.1f}."
+        )
     lines.append(
         "Common support: signal, always-Up, and always-Down must all have an "
         "executable observed book for the same market; the two fixed directions are "
@@ -2073,6 +2096,10 @@ def format_direction_economic_benchmark(
         "Execution scope: observed asks, depth, slippage, and crypto taker fees are "
         "replayed as paper trades; no queue position, cancellation, hidden liquidity, "
         "market impact, or real order placement is modeled."
+    )
+    lines.append(
+        "Interpretation: p_clear is a conditional bootstrap robustness diagnostic, "
+        "not a p-value, posterior probability, or probability of future profitability."
     )
     return "\n".join(lines)
 

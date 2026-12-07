@@ -68,6 +68,12 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="compare signal ROI with fixed Up/Down on common executable markets",
     )
+    backtest.add_argument(
+        "--min-direction-improvement-bps",
+        type=float,
+        default=0.0,
+        help="predeclared signal ROI hurdle over each fixed direction",
+    )
     latency_sweep = sub.add_parser(
         "latency-sweep", help="paired paper-trading latency sensitivity"
     )
@@ -216,6 +222,13 @@ def main() -> None:
             raise SystemExit("--bootstrap-block-size must be positive")
         if args.latency_ms < 0:
             raise SystemExit("--latency-ms must be non-negative")
+        if (
+            not math.isfinite(args.min_direction_improvement_bps)
+            or args.min_direction_improvement_bps < 0
+        ):
+            raise SystemExit(
+                "--min-direction-improvement-bps must be finite and non-negative"
+            )
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
         run = run_backtest_detailed(
@@ -251,6 +264,9 @@ def main() -> None:
                         bootstrap_samples=args.bootstrap_samples,
                         bootstrap_block_size=args.bootstrap_block_size,
                         seed=args.seed,
+                        minimum_roi_improvement=(
+                            args.min_direction_improvement_bps / 10_000
+                        ),
                     )
                 )
             )

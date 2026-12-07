@@ -231,6 +231,7 @@ class BacktestTests(unittest.TestCase):
                 bootstrap_samples=100,
                 bootstrap_block_size=2,
                 seed=42,
+                minimum_roi_improvement=0.005,
             )
             economic_official = next(
                 row for row in economic if row.source_kind == "official"
@@ -244,7 +245,10 @@ class BacktestTests(unittest.TestCase):
                 economic_official.signal_roi, economic_official.always_up_roi
             )
             self.assertEqual(economic_official.roi_delta_vs_up, 0.0)
+            self.assertEqual(economic_official.minimum_roi_improvement, 0.005)
+            self.assertEqual(economic_official.up_hurdle_exceedance_rate, 0.0)
             self.assertGreater(economic_official.roi_delta_vs_down, 0.0)
+            self.assertEqual(economic_official.down_hurdle_exceedance_rate, 1.0)
             self.assertAlmostEqual(
                 economic_official.roi_delta_vs_down_ci_low,
                 economic_official.roi_delta_vs_down,
@@ -263,6 +267,9 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("Common support", economic_report)
             self.assertIn("observed asks, depth, slippage", economic_report)
             self.assertIn("Degenerate bootstrap warning", economic_report)
+            self.assertIn("p_clear_up", economic_report)
+            self.assertIn("hurdle_bps=50.0", economic_report)
+            self.assertIn("not a p-value", economic_report)
             quality_report = format_eligibility_report(detailed.eligibility)
             self.assertIn("missing_book", quality_report)
             self.assertIn("partial_fills", quality_report)
@@ -571,6 +578,17 @@ class BacktestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_direction_economic_benchmark(
                 Path("unused.db"), [60], 25, bootstrap_samples=0
+            )
+        with self.assertRaises(ValueError):
+            run_direction_economic_benchmark(
+                Path("unused.db"),
+                [60],
+                25,
+                minimum_roi_improvement=float("nan"),
+            )
+        with self.assertRaises(ValueError):
+            run_direction_economic_benchmark(
+                Path("unused.db"), [60], 25, minimum_roi_improvement=-0.01
             )
 
     def test_rejects_empty_latency_sweep(self) -> None:
