@@ -129,6 +129,12 @@ class DirectionEconomicBenchmark:
     always_down_eligible: int
     common_markets: int
     signal_retention_rate: float | None
+    signal_eligible_up_choice_rate: float | None
+    common_signal_up_choice_rate: float | None
+    signal_up_choice_shift: float | None
+    signal_eligible_outcome_up_rate: float | None
+    common_outcome_up_rate: float | None
+    outcome_up_rate_shift: float | None
     signal_roi: float | None
     always_up_roi: float | None
     always_down_roi: float | None
@@ -2006,6 +2012,35 @@ def run_direction_economic_benchmark(
             common_up = [up_map[slug] for slug in ordered_slugs]
             common_down = [down_map[slug] for slug in ordered_slugs]
             common_count = len(ordered_slugs)
+            signal_values = list(signal_map.values())
+            eligible_signal_up_rate = (
+                sum(row.side == "Up" for row in signal_values) / len(signal_values)
+                if signal_values
+                else None
+            )
+            eligible_outcome_up_rate = (
+                sum(
+                    row.won if row.side == "Up" else not row.won
+                    for row in signal_values
+                )
+                / len(signal_values)
+                if signal_values
+                else None
+            )
+            common_signal_up_rate = (
+                sum(row.side == "Up" for row in common_signal) / common_count
+                if common_count
+                else None
+            )
+            common_outcome_up_rate = (
+                sum(
+                    row.won if row.side == "Up" else not row.won
+                    for row in common_signal
+                )
+                / common_count
+                if common_count
+                else None
+            )
             signal_roi = up_roi = down_roi = None
             up_delta = up_low = up_high = None
             down_delta = down_low = down_high = None
@@ -2061,6 +2096,22 @@ def run_direction_economic_benchmark(
                     common_markets=common_count,
                     signal_retention_rate=(
                         common_count / len(signal_map) if signal_map else None
+                    ),
+                    signal_eligible_up_choice_rate=eligible_signal_up_rate,
+                    common_signal_up_choice_rate=common_signal_up_rate,
+                    signal_up_choice_shift=(
+                        common_signal_up_rate - eligible_signal_up_rate
+                        if common_signal_up_rate is not None
+                        and eligible_signal_up_rate is not None
+                        else None
+                    ),
+                    signal_eligible_outcome_up_rate=eligible_outcome_up_rate,
+                    common_outcome_up_rate=common_outcome_up_rate,
+                    outcome_up_rate_shift=(
+                        common_outcome_up_rate - eligible_outcome_up_rate
+                        if common_outcome_up_rate is not None
+                        and eligible_outcome_up_rate is not None
+                        else None
                     ),
                     signal_roi=signal_roi,
                     always_up_roi=up_roi,
@@ -2123,6 +2174,28 @@ def format_direction_economic_benchmark(
             f"{interval(row.roi_delta_vs_best_fixed_ci_low, row.roi_delta_vs_best_fixed_ci_high):>16} "
             f"{percentage(row.both_hurdle_exceedance_rate):>12}"
         )
+    lines.extend(
+        [
+            "",
+            (
+                "support_selection source cutoff signal_n common retained "
+                "signal_up_all signal_up_common signal_up_shift outcome_up_all "
+                "outcome_up_common outcome_up_shift"
+            ),
+        ]
+    )
+    for row in rows:
+        lines.append(
+            f"support_selection {row.source_kind:<8} {row.cutoff:>4}s "
+            f"{row.signal_eligible:>8} {row.common_markets:>6} "
+            f"{percentage(row.signal_retention_rate):>8} "
+            f"{percentage(row.signal_eligible_up_choice_rate):>13} "
+            f"{percentage(row.common_signal_up_choice_rate):>16} "
+            f"{percentage(row.signal_up_choice_shift):>15} "
+            f"{percentage(row.signal_eligible_outcome_up_rate):>14} "
+            f"{percentage(row.common_outcome_up_rate):>17} "
+            f"{percentage(row.outcome_up_rate_shift):>16}"
+        )
     if any(row.common_markets < 20 for row in rows):
         lines.append(
             "Economic-direction warning: common samples below 20 markets are "
@@ -2156,6 +2229,11 @@ def format_direction_economic_benchmark(
         "Common support: signal, always-Up, and always-Down must all have an "
         "executable observed book for the same market; the two fixed directions are "
         "predeclared and reported together."
+    )
+    lines.append(
+        "Support selection: *_all rates use every signal-executable market, *_common "
+        "rates use triple common support, and shifts are common minus all; these are "
+        "descriptive missingness diagnostics without confidence intervals."
     )
     lines.append(
         "Execution scope: observed asks, depth, slippage, and crypto taker fees are "

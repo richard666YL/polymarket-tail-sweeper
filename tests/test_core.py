@@ -241,6 +241,12 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(economic_official.always_down_eligible, 1)
             self.assertEqual(economic_official.common_markets, 1)
             self.assertEqual(economic_official.signal_retention_rate, 1.0)
+            self.assertEqual(economic_official.signal_eligible_up_choice_rate, 1.0)
+            self.assertEqual(economic_official.common_signal_up_choice_rate, 1.0)
+            self.assertEqual(economic_official.signal_up_choice_shift, 0.0)
+            self.assertEqual(economic_official.signal_eligible_outcome_up_rate, 1.0)
+            self.assertEqual(economic_official.common_outcome_up_rate, 1.0)
+            self.assertEqual(economic_official.outcome_up_rate_shift, 0.0)
             self.assertEqual(
                 economic_official.signal_roi, economic_official.always_up_roi
             )
@@ -275,6 +281,8 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("delta_vs_best_95%_ci", economic_report)
             self.assertIn("p_clear_both", economic_report)
             self.assertIn("inside every shared bootstrap draw", economic_report)
+            self.assertIn("support_selection", economic_report)
+            self.assertIn("descriptive missingness diagnostics", economic_report)
             self.assertIn("hurdle_bps=50.0", economic_report)
             self.assertIn("not a p-value", economic_report)
             quality_report = format_eligibility_report(detailed.eligibility)
@@ -572,6 +580,65 @@ class BacktestTests(unittest.TestCase):
                 writer.writerows(exported_rows)
             with self.assertRaisesRegex(ValueError, "analysis_fingerprint mismatch"):
                 verify_stake_sweep_csv(tampered_csv)
+
+    def test_direction_benchmark_reports_common_support_selection_shift(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "selection.db"
+            store = Store(path)
+            for index, outcome in enumerate(("Up", "Down")):
+                start = 1_000 + index * 600
+                market = Market(
+                    event_slug=f"selection-{index}",
+                    market_id=str(index),
+                    condition_id=f"0x{index}",
+                    start_ts=start,
+                    end_ts=start + 300,
+                    up_token=f"up-{index}",
+                    down_token=f"down-{index}",
+                    description="selection diagnostic",
+                    resolved_outcome=outcome,
+                )
+                store.upsert_market(market, start * 1_000)
+                store.add_reference(
+                    start * 1_000, "chainlink_twap_60s", 100, True
+                )
+                store.add_reference(
+                    (start + 240) * 1_000, "chainlink_twap_60s", 101, True
+                )
+                books = [
+                    {
+                        "asset_id": f"up-{index}",
+                        "bids": [{"price": "0.59", "size": "100"}],
+                        "asks": [{"price": "0.60", "size": "100"}],
+                    }
+                ]
+                if index == 0:
+                    books.append(
+                        {
+                            "asset_id": "down-0",
+                            "bids": [{"price": "0.39", "size": "100"}],
+                            "asks": [{"price": "0.40", "size": "100"}],
+                        }
+                    )
+                store.add_books(market, (start + 240) * 1_000, books)
+            store.close()
+
+            row = next(
+                row
+                for row in run_direction_economic_benchmark(
+                    path, [60], 25, bootstrap_samples=100, seed=42
+                )
+                if row.source_kind == "official"
+            )
+            self.assertEqual(row.signal_eligible, 2)
+            self.assertEqual(row.common_markets, 1)
+            self.assertEqual(row.signal_retention_rate, 0.5)
+            self.assertEqual(row.signal_eligible_up_choice_rate, 1.0)
+            self.assertEqual(row.common_signal_up_choice_rate, 1.0)
+            self.assertEqual(row.signal_up_choice_shift, 0.0)
+            self.assertEqual(row.signal_eligible_outcome_up_rate, 0.5)
+            self.assertEqual(row.common_outcome_up_rate, 1.0)
+            self.assertEqual(row.outcome_up_rate_shift, 0.5)
 
     def test_rejects_negative_execution_latency(self) -> None:
         with self.assertRaises(ValueError):
