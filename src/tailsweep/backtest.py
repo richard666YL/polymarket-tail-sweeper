@@ -141,6 +141,10 @@ class DirectionEconomicBenchmark:
     minimum_roi_improvement: float
     up_hurdle_exceedance_rate: float | None
     down_hurdle_exceedance_rate: float | None
+    roi_delta_vs_best_fixed: float | None
+    roi_delta_vs_best_fixed_ci_low: float | None
+    roi_delta_vs_best_fixed_ci_high: float | None
+    both_hurdle_exceedance_rate: float | None
     bootstrap_samples: int
     bootstrap_block_size: int
     seed: int
@@ -1592,6 +1596,42 @@ def _paired_bootstrap_roi_delta(
     )
 
 
+def _paired_bootstrap_best_fixed_delta(
+    signal: list[Result],
+    always_up: list[Result],
+    always_down: list[Result],
+    *,
+    samples: int,
+    block_size: int,
+    seed: str,
+    threshold: float,
+) -> tuple[float, float, float]:
+    """Interval and support for signal ROI above the better fixed rule per draw."""
+    if not signal or len(signal) != len(always_up) or len(signal) != len(always_down):
+        raise ValueError("joint bootstrap requires equal non-empty samples")
+    rng = random.Random(seed)
+    deltas: list[float] = []
+
+    def roi(rows: list[Result], indices: list[int]) -> float:
+        spent = sum(rows[index].spent for index in indices)
+        return sum(rows[index].pnl for index in indices) / spent
+
+    for _ in range(samples):
+        indices = _resample_indices(len(signal), block_size, rng)
+        signal_roi = roi(signal, indices)
+        deltas.append(
+            signal_roi
+            - max(roi(always_up, indices), roi(always_down, indices))
+        )
+    exceedance_rate = sum(delta > threshold for delta in deltas) / samples
+    deltas.sort()
+    return (
+        _percentile(deltas, 0.025),
+        _percentile(deltas, 0.975),
+        exceedance_rate,
+    )
+
+
 def summarize_results(
     results: list[Result],
     *,
@@ -1970,6 +2010,7 @@ def run_direction_economic_benchmark(
             up_delta = up_low = up_high = None
             down_delta = down_low = down_high = None
             up_support = down_support = None
+            best_delta = best_low = best_high = best_support = None
             if common_count:
                 signal_roi = sum(row.pnl for row in common_signal) / sum(
                     row.spent for row in common_signal
@@ -1998,6 +2039,18 @@ def run_direction_economic_benchmark(
                     seed=f"{seed}:economic-down:{source_kind}:{cutoff}",
                     threshold=minimum_roi_improvement,
                 )
+                best_delta = signal_roi - max(up_roi, down_roi)
+                best_low, best_high, best_support = (
+                    _paired_bootstrap_best_fixed_delta(
+                        common_signal,
+                        common_up,
+                        common_down,
+                        samples=bootstrap_samples,
+                        block_size=bootstrap_block_size,
+                        seed=f"{seed}:economic-best:{source_kind}:{cutoff}",
+                        threshold=minimum_roi_improvement,
+                    )
+                )
             benchmarks.append(
                 DirectionEconomicBenchmark(
                     source_kind=source_kind,
@@ -2021,6 +2074,10 @@ def run_direction_economic_benchmark(
                     minimum_roi_improvement=minimum_roi_improvement,
                     up_hurdle_exceedance_rate=up_support,
                     down_hurdle_exceedance_rate=down_support,
+                    roi_delta_vs_best_fixed=best_delta,
+                    roi_delta_vs_best_fixed_ci_low=best_low,
+                    roi_delta_vs_best_fixed_ci_high=best_high,
+                    both_hurdle_exceedance_rate=best_support,
                     bootstrap_samples=bootstrap_samples,
                     bootstrap_block_size=bootstrap_block_size,
                     seed=seed,
@@ -2045,7 +2102,7 @@ def format_direction_economic_benchmark(
         (
             "economic_direction source cutoff signal_n up_n down_n common retained "
             "signal_roi up_roi down_roi delta_vs_up_95%_ci p_clear_up "
-            "delta_vs_down_95%_ci p_clear_down"
+            "delta_vs_down_95%_ci p_clear_down delta_vs_best_95%_ci p_clear_both"
         )
     ]
     for row in rows:
@@ -2061,7 +2118,10 @@ def format_direction_economic_benchmark(
             f"{percentage(row.up_hurdle_exceedance_rate):>10} "
             f"{percentage(row.roi_delta_vs_down):>7} "
             f"{interval(row.roi_delta_vs_down_ci_low, row.roi_delta_vs_down_ci_high):>16} "
-            f"{percentage(row.down_hurdle_exceedance_rate):>12}"
+            f"{percentage(row.down_hurdle_exceedance_rate):>12} "
+            f"{percentage(row.roi_delta_vs_best_fixed):>7} "
+            f"{interval(row.roi_delta_vs_best_fixed_ci_low, row.roi_delta_vs_best_fixed_ci_high):>16} "
+            f"{percentage(row.both_hurdle_exceedance_rate):>12}"
         )
     if any(row.common_markets < 20 for row in rows):
         lines.append(
@@ -2086,6 +2146,11 @@ def format_direction_economic_benchmark(
             "Economic hurdle: p_clear is the share of paired bootstrap draws whose "
             "signal ROI improvement strictly exceeds the predeclared threshold, "
             f"hurdle_bps={first.minimum_roi_improvement * 10_000:.1f}."
+        )
+        lines.append(
+            "Joint benchmark: delta_vs_best compares signal ROI with the larger of "
+            "always-Up and always-Down ROI inside every shared bootstrap draw; "
+            "p_clear_both therefore requires the hurdle to be cleared versus both."
         )
     lines.append(
         "Common support: signal, always-Up, and always-Down must all have an "

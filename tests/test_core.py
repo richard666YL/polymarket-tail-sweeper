@@ -249,6 +249,10 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(economic_official.up_hurdle_exceedance_rate, 0.0)
             self.assertGreater(economic_official.roi_delta_vs_down, 0.0)
             self.assertEqual(economic_official.down_hurdle_exceedance_rate, 1.0)
+            self.assertEqual(economic_official.roi_delta_vs_best_fixed, 0.0)
+            self.assertEqual(economic_official.roi_delta_vs_best_fixed_ci_low, 0.0)
+            self.assertEqual(economic_official.roi_delta_vs_best_fixed_ci_high, 0.0)
+            self.assertEqual(economic_official.both_hurdle_exceedance_rate, 0.0)
             self.assertAlmostEqual(
                 economic_official.roi_delta_vs_down_ci_low,
                 economic_official.roi_delta_vs_down,
@@ -268,6 +272,9 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("observed asks, depth, slippage", economic_report)
             self.assertIn("Degenerate bootstrap warning", economic_report)
             self.assertIn("p_clear_up", economic_report)
+            self.assertIn("delta_vs_best_95%_ci", economic_report)
+            self.assertIn("p_clear_both", economic_report)
+            self.assertIn("inside every shared bootstrap draw", economic_report)
             self.assertIn("hurdle_bps=50.0", economic_report)
             self.assertIn("not a p-value", economic_report)
             quality_report = format_eligibility_report(detailed.eligibility)
