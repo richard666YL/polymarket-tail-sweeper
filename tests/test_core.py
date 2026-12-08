@@ -800,6 +800,49 @@ class StatisticalReportTests(unittest.TestCase):
             fee_summary.fee_roi_drag,
             -fee_summary.roi,
         )
+        self.assertLessEqual(
+            fee_summary.fee_roi_drag_ci_low,
+            fee_summary.fee_roi_drag,
+        )
+        self.assertGreaterEqual(
+            fee_summary.fee_roi_drag_ci_high,
+            fee_summary.fee_roi_drag,
+        )
+
+        repeated_fee_summary = summarize_results(
+            [
+                self._result(
+                    "a",
+                    9.9,
+                    True,
+                    shares=20,
+                    spent=10.1,
+                    average_price=0.5,
+                    fee_bps=100,
+                ),
+                self._result(
+                    "b",
+                    -10.1,
+                    False,
+                    shares=20,
+                    spent=10.1,
+                    average_price=0.5,
+                    fee_bps=100,
+                ),
+            ],
+            bootstrap_samples=100,
+            seed=42,
+        )[0]
+        self.assertEqual(
+            (
+                fee_summary.fee_roi_drag_ci_low,
+                fee_summary.fee_roi_drag_ci_high,
+            ),
+            (
+                repeated_fee_summary.fee_roi_drag_ci_low,
+                repeated_fee_summary.fee_roi_drag_ci_high,
+            ),
+        )
 
         hurdle_summary = summarize_results(
             [

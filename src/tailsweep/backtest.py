@@ -78,6 +78,8 @@ class Summary:
     fees_paid: float
     fee_free_roi: float
     fee_roi_drag: float
+    fee_roi_drag_ci_low: float
+    fee_roi_drag_ci_high: float
     roi_ci_low: float
     roi_ci_high: float
 
@@ -1531,6 +1533,32 @@ def _bootstrap_roi(
     return _percentile(rois, tail), _percentile(rois, 1 - tail)
 
 
+def _bootstrap_fee_roi_drag(
+    rows: list[Result],
+    *,
+    samples: int,
+    confidence: float,
+    block_size: int,
+    seed: str,
+) -> tuple[float, float]:
+    """Paired interval for the fee-free ROI minus actual ROI counterfactual."""
+    rng = random.Random(seed)
+    drags: list[float] = []
+    for _ in range(samples):
+        draw = [rows[index] for index in _resample_indices(len(rows), block_size, rng)]
+        nominal_cost = sum(row.average_price * row.shares for row in draw)
+        fees = sum(
+            row.fee_bps / 10_000 * row.average_price * row.shares
+            for row in draw
+        )
+        pnl = sum(row.pnl for row in draw)
+        actual_spent = sum(row.spent for row in draw)
+        drags.append((pnl + fees) / nominal_cost - pnl / actual_spent)
+    drags.sort()
+    tail = (1 - confidence) / 2
+    return _percentile(drags, tail), _percentile(drags, 1 - tail)
+
+
 def _bootstrap_mean(
     values: list[float],
     *,
@@ -1702,6 +1730,13 @@ def summarize_results(
             block_size=bootstrap_block_size,
             seed=f"{seed}:{source}:{cutoff}",
         )
+        fee_drag_low, fee_drag_high = _bootstrap_fee_roi_drag(
+            rows,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:fee-drag:{source}:{cutoff}",
+        )
         calibration_values = [float(row.won) - row.average_price for row in rows]
         brier_values = [
             (row.average_price - float(row.won)) ** 2 for row in rows
@@ -1800,6 +1835,8 @@ def summarize_results(
                 fees_paid=total_fees,
                 fee_free_roi=(pnl + total_fees) / total_cost,
                 fee_roi_drag=(pnl + total_fees) / total_cost - pnl / spent,
+                fee_roi_drag_ci_low=fee_drag_low,
+                fee_roi_drag_ci_high=fee_drag_high,
                 roi_ci_low=low,
                 roi_ci_high=high,
             )
@@ -2323,7 +2360,7 @@ def format_report(
             "source  cutoff  trades  win_rate  share_hit  break_even  "
             "wait_p50  wait_p95  ref_p50  ref_p95  open_p50  open_post  "
             "pnl_usdc      roi  slippage_bps  fee_bps  fee_usdc  "
-            "no_fee_roi  fee_drag       roi_95%_ci"
+            "no_fee_roi  fee_drag       fee_drag_95%_ci       roi_95%_ci"
         )
     ]
     for row in summaries:
@@ -2343,6 +2380,8 @@ def format_report(
             f"{row.cost_weighted_fee_bps:>7.1f}  "
             f"{row.fees_paid:>8.2f}  {row.fee_free_roi:>10.1%}  "
             f"{row.fee_roi_drag:>8.1%}  "
+            f"[{row.fee_roi_drag_ci_low:>7.1%}, "
+            f"{row.fee_roi_drag_ci_high:>7.1%}]  "
             f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
         )
     lines.extend(
