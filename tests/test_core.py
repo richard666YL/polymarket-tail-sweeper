@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -797,6 +798,12 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertAlmostEqual(calibration_summary.calibration_gap, -0.2)
         self.assertAlmostEqual(calibration_summary.brier_score, 0.2)
         self.assertAlmostEqual(calibration_summary.brier_skill_vs_50, 0.2)
+        expected_log_loss = (-math.log(0.8) - math.log(0.4)) / 2
+        self.assertAlmostEqual(calibration_summary.log_loss, expected_log_loss)
+        self.assertAlmostEqual(
+            calibration_summary.log_loss_skill_vs_50,
+            1 - expected_log_loss / math.log(2),
+        )
         self.assertAlmostEqual(
             calibration_summary.expected_calibration_error,
             0.4,
@@ -820,6 +827,14 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertGreaterEqual(
             calibration_summary.brier_ci_high,
             calibration_summary.brier_score,
+        )
+        self.assertLessEqual(
+            calibration_summary.log_loss_ci_low,
+            calibration_summary.log_loss,
+        )
+        self.assertGreaterEqual(
+            calibration_summary.log_loss_ci_high,
+            calibration_summary.log_loss,
         )
         self.assertLessEqual(
             calibration_summary.calibration_gap_ci_low,
@@ -965,6 +980,9 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("brier", report)
         self.assertIn("brier_95%_ci", report)
         self.assertIn("skill_vs_50", report)
+        self.assertIn("logloss_95%_ci", report)
+        self.assertIn("log_skill_50", report)
+        self.assertIn("binary cross-entropy", report)
         self.assertIn("ece_10bin", report)
         self.assertIn("ece_95%_ci", report)
         self.assertIn("mce_10bin", report)

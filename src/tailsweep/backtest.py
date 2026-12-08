@@ -56,6 +56,10 @@ class Summary:
     brier_ci_low: float
     brier_ci_high: float
     brier_skill_vs_50: float
+    log_loss: float
+    log_loss_ci_low: float
+    log_loss_ci_high: float
+    log_loss_skill_vs_50: float
     expected_calibration_error: float
     expected_calibration_error_ci_low: float
     expected_calibration_error_ci_high: float
@@ -1685,6 +1689,12 @@ def summarize_results(
         brier_values = [
             (row.average_price - float(row.won)) ** 2 for row in rows
         ]
+        log_loss_values = []
+        for row in rows:
+            probability = min(max(row.average_price, 1e-15), 1 - 1e-15)
+            log_loss_values.append(
+                -math.log(probability) if row.won else -math.log1p(-probability)
+            )
         calibration_low, calibration_high = _bootstrap_mean(
             calibration_values,
             samples=bootstrap_samples,
@@ -1699,7 +1709,15 @@ def summarize_results(
             block_size=bootstrap_block_size,
             seed=f"{seed}:brier:{source}:{cutoff}",
         )
+        log_loss_low, log_loss_high = _bootstrap_mean(
+            log_loss_values,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:log-loss:{source}:{cutoff}",
+        )
         brier_score = sum(brier_values) / len(brier_values)
+        log_loss = sum(log_loss_values) / len(log_loss_values)
         calibration_bins = summarize_calibration_bins(rows)
         expected_calibration_error = sum(
             bin_row.trades / len(rows) * abs(bin_row.calibration_gap)
@@ -1735,6 +1753,10 @@ def summarize_results(
                 brier_ci_low=brier_low,
                 brier_ci_high=brier_high,
                 brier_skill_vs_50=1 - brier_score / 0.25,
+                log_loss=log_loss,
+                log_loss_ci_low=log_loss_low,
+                log_loss_ci_high=log_loss_high,
+                log_loss_skill_vs_50=1 - log_loss / math.log(2),
                 expected_calibration_error=expected_calibration_error,
                 expected_calibration_error_ci_low=ece_low,
                 expected_calibration_error_ci_high=ece_high,
@@ -2293,7 +2315,8 @@ def format_report(
             (
                 "calibration source  cutoff  trades  mean_fill_p  realized_hit  "
                 "gap_hit_minus_p  brier  brier_95%_ci  skill_vs_50  "
-                "ece_10bin  ece_95%_ci  mce_10bin  gap_95%_ci"
+                "logloss  logloss_95%_ci  log_skill_50  ece_10bin  "
+                "ece_95%_ci  mce_10bin  gap_95%_ci"
             ),
         ]
     )
@@ -2305,6 +2328,9 @@ def format_report(
             f"{row.brier_score:>5.3f}  "
             f"[{row.brier_ci_low:>5.3f}, {row.brier_ci_high:>5.3f}]  "
             f"{row.brier_skill_vs_50:>11.1%}  "
+            f"{row.log_loss:>7.3f}  "
+            f"[{row.log_loss_ci_low:>7.3f}, {row.log_loss_ci_high:>7.3f}]  "
+            f"{row.log_loss_skill_vs_50:>12.1%}  "
             f"{row.expected_calibration_error:>9.1%}  "
             f"[{row.expected_calibration_error_ci_low:>7.1%}, "
             f"{row.expected_calibration_error_ci_high:>7.1%}]  "
@@ -2441,6 +2467,12 @@ def format_report(
         "contract probability; gap is realized hit rate minus that price, Brier is "
         "mean squared probability error, skill_vs_50 is 1 - Brier / 0.25, and both "
         "intervals use the same circular moving-block bootstrap."
+    )
+    lines.append(
+        "Log loss: market-weighted binary cross-entropy of the chosen contract's "
+        "execution probability; log_skill_50 is 1 - logloss / ln(2), and its interval "
+        "uses the same moving-block bootstrap. Probabilities are clipped to "
+        "[1e-15, 1-1e-15] only for numerical safety."
     )
     lines.append(
         "Calibration error: ece_10bin is the market-count-weighted mean absolute "
