@@ -25,6 +25,7 @@ from tailsweep.backtest import (
     run_walk_forward,
     summarize_calibration_bins,
     summarize_directional_calibration,
+    summarize_fee_stress,
     summarize_results,
     summarize_signal_benchmarks,
 )
@@ -844,6 +845,42 @@ class StatisticalReportTests(unittest.TestCase):
             ),
         )
 
+        fee_stress = summarize_fee_stress(
+            [
+                self._result(
+                    "a",
+                    9.9,
+                    True,
+                    shares=20,
+                    spent=10.1,
+                    average_price=0.5,
+                    fee_bps=100,
+                ),
+                self._result(
+                    "b",
+                    -10.1,
+                    False,
+                    shares=20,
+                    spent=10.1,
+                    average_price=0.5,
+                    fee_bps=100,
+                ),
+            ]
+        )
+        self.assertEqual(
+            [row.fee_multiplier for row in fee_stress],
+            [0.0, 0.5, 1.0, 2.0],
+        )
+        self.assertAlmostEqual(fee_stress[0].roi, 0.0)
+        self.assertAlmostEqual(fee_stress[2].fees_paid, 0.2)
+        self.assertAlmostEqual(fee_stress[2].spent, fee_summary.spent)
+        self.assertAlmostEqual(fee_stress[2].pnl, fee_summary.pnl)
+        self.assertAlmostEqual(fee_stress[2].roi, fee_summary.roi)
+        self.assertAlmostEqual(fee_stress[3].fees_paid, 0.4)
+
+        with self.assertRaisesRegex(ValueError, "finite non-negative"):
+            summarize_fee_stress(results, fee_multipliers=(-1.0,))
+
         hurdle_summary = summarize_results(
             [
                 self._result("a", 6, True, shares=10, spent=4),
@@ -1058,6 +1095,9 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("fee_usdc", report)
         self.assertIn("no_fee_roi", report)
         self.assertIn("fee_drag", report)
+        self.assertIn("fee_stress", report)
+        self.assertIn("2.0x", report)
+        self.assertIn("1x reproduces realized", report)
         self.assertIn("identical fills", report)
         self.assertIn("share_hit", report)
         self.assertIn("break_even", report)

@@ -85,6 +85,17 @@ class Summary:
 
 
 @dataclass(frozen=True)
+class FeeStress:
+    source_kind: str
+    cutoff: int
+    fee_multiplier: float
+    fees_paid: float
+    spent: float
+    pnl: float
+    roi: float
+
+
+@dataclass(frozen=True)
 class CalibrationBin:
     source_kind: str
     cutoff: int
@@ -1844,6 +1855,49 @@ def summarize_results(
     return summaries
 
 
+def summarize_fee_stress(
+    results: list[Result],
+    *,
+    fee_multipliers: tuple[float, ...] = (0.0, 0.5, 1.0, 2.0),
+) -> list[FeeStress]:
+    """Reprice observed fills under fixed multiples of their simulated fees."""
+    if not fee_multipliers:
+        raise ValueError("fee_multipliers must not be empty")
+    if any(not math.isfinite(value) or value < 0 for value in fee_multipliers):
+        raise ValueError("fee_multipliers must contain finite non-negative values")
+
+    rows_out: list[FeeStress] = []
+    keys = sorted({(row.source_kind, row.cutoff) for row in results})
+    for source, cutoff in keys:
+        rows = [
+            row
+            for row in results
+            if row.source_kind == source and row.cutoff == cutoff
+        ]
+        nominal_cost = sum(row.average_price * row.shares for row in rows)
+        observed_fees = sum(
+            row.fee_bps / 10_000 * row.average_price * row.shares
+            for row in rows
+        )
+        gross_pnl = sum(row.pnl for row in rows) + observed_fees
+        for multiplier in sorted(set(fee_multipliers)):
+            stressed_fees = multiplier * observed_fees
+            spent = nominal_cost + stressed_fees
+            pnl = gross_pnl - stressed_fees
+            rows_out.append(
+                FeeStress(
+                    source_kind=source,
+                    cutoff=cutoff,
+                    fee_multiplier=multiplier,
+                    fees_paid=stressed_fees,
+                    spent=spent,
+                    pnl=pnl,
+                    roi=pnl / spent,
+                )
+            )
+    return rows_out
+
+
 def summarize_calibration_bins(
     results: list[Result], *, bin_count: int = 10
 ) -> list[CalibrationBin]:
@@ -2384,6 +2438,22 @@ def format_report(
             f"{row.fee_roi_drag_ci_high:>7.1%}]  "
             f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
         )
+    fee_stress_rows = summarize_fee_stress(results)
+    lines.extend(
+        [
+            "",
+            (
+                "fee_stress source  cutoff  fee_multiple  fee_usdc  "
+                "spent_usdc  pnl_usdc      roi"
+            ),
+        ]
+    )
+    for row in fee_stress_rows:
+        lines.append(
+            f"fee_stress {row.source_kind:<8} {row.cutoff:>4}s  "
+            f"{row.fee_multiplier:>10.1f}x  {row.fees_paid:>8.2f}  "
+            f"{row.spent:>10.2f}  {row.pnl:>8.2f}  {row.roi:>7.1%}"
+        )
     lines.extend(
         [
             "",
@@ -2540,6 +2610,11 @@ def format_report(
         "Fee counterfactual: fee_usdc sums simulated taker fees; no_fee_roi removes "
         "those fees from both PnL and invested cost on the identical fills, and "
         "fee_drag is no_fee_roi minus realized ROI. It changes no execution or side."
+    )
+    lines.append(
+        "Fee stress: fixed 0x, 0.5x, 1x, and 2x scenarios rescale only the observed "
+        "fees on identical fills; 1x reproduces realized spent, PnL, and ROI. These "
+        "deterministic scenarios have no separate confidence intervals."
     )
     lines.append(
         "Hit-rate hurdle: share_hit weights realized outcomes by filled shares; "
