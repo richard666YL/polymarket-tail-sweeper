@@ -106,6 +106,10 @@ class DirectionalCalibration:
     calibration_gap_ci_low: float
     calibration_gap_ci_high: float
     brier_score: float
+    log_loss: float
+    log_loss_ci_low: float
+    log_loss_ci_high: float
+    log_loss_skill_vs_50: float
 
 
 @dataclass(frozen=True)
@@ -1543,6 +1547,12 @@ def _bootstrap_mean(
     return _percentile(means, tail), _percentile(means, 1 - tail)
 
 
+def _binary_log_loss(probability: float, outcome: float) -> float:
+    """Numerically stable binary log loss for an execution-implied probability."""
+    clipped = min(max(probability, 1e-15), 1 - 1e-15)
+    return -math.log(clipped) if outcome else -math.log1p(-clipped)
+
+
 def _expected_calibration_error(
     rows: list[Result], *, bin_count: int = 10
 ) -> float:
@@ -1689,12 +1699,9 @@ def summarize_results(
         brier_values = [
             (row.average_price - float(row.won)) ** 2 for row in rows
         ]
-        log_loss_values = []
-        for row in rows:
-            probability = min(max(row.average_price, 1e-15), 1 - 1e-15)
-            log_loss_values.append(
-                -math.log(probability) if row.won else -math.log1p(-probability)
-            )
+        log_loss_values = [
+            _binary_log_loss(row.average_price, float(row.won)) for row in rows
+        ]
         calibration_low, calibration_high = _bootstrap_mean(
             calibration_values,
             samples=bootstrap_samples,
@@ -1866,6 +1873,18 @@ def summarize_directional_calibration(
             block_size=bootstrap_block_size,
             seed=f"{seed}:direction:{source_kind}:{cutoff}:{side}",
         )
+        log_loss_values = [
+            _binary_log_loss(probability, outcome)
+            for probability, outcome in zip(probabilities, outcomes)
+        ]
+        log_loss_low, log_loss_high = _bootstrap_mean(
+            log_loss_values,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:direction-log-loss:{source_kind}:{cutoff}:{side}",
+        )
+        log_loss = sum(log_loss_values) / len(log_loss_values)
         summaries.append(
             DirectionalCalibration(
                 source_kind=source_kind,
@@ -1882,6 +1901,10 @@ def summarize_directional_calibration(
                     for probability, outcome in zip(probabilities, outcomes)
                 )
                 / len(rows),
+                log_loss=log_loss,
+                log_loss_ci_low=log_loss_low,
+                log_loss_ci_high=log_loss_high,
+                log_loss_skill_vs_50=1 - log_loss / math.log(2),
             )
         )
     return summaries
@@ -2350,7 +2373,8 @@ def format_report(
             "",
             (
                 "directional_calibration source  cutoff  side  trades  mean_fill_p  "
-                "realized_hit  gap_hit_minus_p  brier  gap_95%_ci"
+                "realized_hit  gap_hit_minus_p  brier  logloss  log_skill_50  "
+                "logloss_95%_ci  gap_95%_ci"
             ),
         ]
     )
@@ -2360,7 +2384,9 @@ def format_report(
             f"{row.side:>4}  {row.trades:>6}  "
             f"{row.mean_implied_probability:>11.1%}  "
             f"{row.realized_hit_rate:>12.1%}  {row.calibration_gap:>15.1%}  "
-            f"{row.brier_score:>5.3f}  "
+            f"{row.brier_score:>5.3f}  {row.log_loss:>7.3f}  "
+            f"{row.log_loss_skill_vs_50:>12.1%}  "
+            f"[{row.log_loss_ci_low:>7.3f}, {row.log_loss_ci_high:>7.3f}]  "
             f"[{row.calibration_gap_ci_low:>7.1%}, "
             f"{row.calibration_gap_ci_high:>7.1%}]"
         )
@@ -2481,8 +2507,9 @@ def format_report(
     )
     lines.append(
         "Directional calibration: the same market-weighted fill-price gap and Brier "
-        "diagnostics are reported separately for the selected Up and Down contracts; "
-        "gap intervals use the same time-ordered moving-block bootstrap."
+        "diagnostics, plus log loss and its 50% skill score, are reported separately "
+        "for the selected Up and Down contracts; gap and log-loss intervals use the "
+        "same time-ordered moving-block bootstrap."
     )
     lines.append(
         "Signal benchmark: signal accuracy is paired market-by-market with fixed "

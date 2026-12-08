@@ -875,6 +875,14 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertAlmostEqual(directional[1].calibration_gap, 0.2)
         self.assertAlmostEqual(directional[0].brier_score, 0.36)
         self.assertAlmostEqual(directional[1].brier_score, 0.04)
+        self.assertAlmostEqual(directional[0].log_loss, -math.log(0.4))
+        self.assertAlmostEqual(directional[1].log_loss, -math.log(0.8))
+        self.assertAlmostEqual(
+            directional[0].log_loss_skill_vs_50,
+            1 + math.log(0.4) / math.log(2),
+        )
+        self.assertEqual(directional[0].log_loss_ci_low, directional[0].log_loss)
+        self.assertEqual(directional[0].log_loss_ci_high, directional[0].log_loss)
 
         benchmarks = summarize_signal_benchmarks(
             [
@@ -990,6 +998,7 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("directional_calibration", report)
         self.assertIn("Directional-calibration warning", report)
         self.assertIn("selected Up and Down contracts", report)
+        self.assertIn("plus log loss and its 50% skill score", report)
         self.assertIn("signal_benchmark", report)
         self.assertIn("delta_vs_up_95%_ci", report)
         self.assertIn("both fixed directions must be reported together", report)
