@@ -770,6 +770,37 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertEqual(slippage_summary.share_weighted_slippage_bps, 25.0)
         self.assertEqual(slippage_summary.cost_weighted_fee_bps, 250.0)
 
+        fee_summary = summarize_results(
+            [
+                self._result(
+                    "a",
+                    9.9,
+                    True,
+                    shares=20,
+                    spent=10.1,
+                    average_price=0.5,
+                    fee_bps=100,
+                ),
+                self._result(
+                    "b",
+                    -10.1,
+                    False,
+                    shares=20,
+                    spent=10.1,
+                    average_price=0.5,
+                    fee_bps=100,
+                ),
+            ],
+            bootstrap_samples=100,
+            seed=42,
+        )[0]
+        self.assertAlmostEqual(fee_summary.fees_paid, 0.2)
+        self.assertAlmostEqual(fee_summary.fee_free_roi, 0.0)
+        self.assertAlmostEqual(
+            fee_summary.fee_roi_drag,
+            -fee_summary.roi,
+        )
+
         hurdle_summary = summarize_results(
             [
                 self._result("a", 6, True, shares=10, spent=4),
@@ -981,6 +1012,10 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("roi_95%_ci", report)
         self.assertIn("slippage_bps", report)
         self.assertIn("fee_bps", report)
+        self.assertIn("fee_usdc", report)
+        self.assertIn("no_fee_roi", report)
+        self.assertIn("fee_drag", report)
+        self.assertIn("identical fills", report)
         self.assertIn("share_hit", report)
         self.assertIn("break_even", report)
         self.assertIn("mean_fill_p", report)

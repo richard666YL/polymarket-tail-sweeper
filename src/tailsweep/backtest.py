@@ -75,6 +75,9 @@ class Summary:
     post_start_opening_rate: float
     share_weighted_slippage_bps: float
     cost_weighted_fee_bps: float
+    fees_paid: float
+    fee_free_roi: float
+    fee_roi_drag: float
     roi_ci_low: float
     roi_ci_high: float
 
@@ -1683,6 +1686,10 @@ def summarize_results(
         pnl = sum(row.pnl for row in rows)
         total_shares = sum(row.shares for row in rows)
         total_cost = sum(row.average_price * row.shares for row in rows)
+        total_fees = sum(
+            row.fee_bps / 10_000 * row.average_price * row.shares
+            for row in rows
+        )
         book_waits = sorted(row.book_wait_ms for row in rows)
         reference_ages = sorted(row.reference_age_ms for row in rows)
         opening_offsets = sorted(
@@ -1790,6 +1797,9 @@ def summarize_results(
                     )
                     / total_cost
                 ),
+                fees_paid=total_fees,
+                fee_free_roi=(pnl + total_fees) / total_cost,
+                fee_roi_drag=(pnl + total_fees) / total_cost - pnl / spent,
                 roi_ci_low=low,
                 roi_ci_high=high,
             )
@@ -2312,7 +2322,8 @@ def format_report(
         (
             "source  cutoff  trades  win_rate  share_hit  break_even  "
             "wait_p50  wait_p95  ref_p50  ref_p95  open_p50  open_post  "
-            "pnl_usdc      roi  slippage_bps  fee_bps       roi_95%_ci"
+            "pnl_usdc      roi  slippage_bps  fee_bps  fee_usdc  "
+            "no_fee_roi  fee_drag       roi_95%_ci"
         )
     ]
     for row in summaries:
@@ -2330,6 +2341,8 @@ def format_report(
             f"{row.pnl:>8.2f}  {row.roi:>7.1%}  "
             f"{row.share_weighted_slippage_bps:>12.1f}  "
             f"{row.cost_weighted_fee_bps:>7.1f}  "
+            f"{row.fees_paid:>8.2f}  {row.fee_free_roi:>10.1%}  "
+            f"{row.fee_roi_drag:>8.1%}  "
             f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
         )
     lines.extend(
@@ -2483,6 +2496,11 @@ def format_report(
     lines.append(
         "Fee burden: fill-cost-weighted mean of 10,000 * taker fee / fill notional; "
         "reported separately from slippage."
+    )
+    lines.append(
+        "Fee counterfactual: fee_usdc sums simulated taker fees; no_fee_roi removes "
+        "those fees from both PnL and invested cost on the identical fills, and "
+        "fee_drag is no_fee_roi minus realized ROI. It changes no execution or side."
     )
     lines.append(
         "Hit-rate hurdle: share_hit weights realized outcomes by filled shares; "
