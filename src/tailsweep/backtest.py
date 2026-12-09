@@ -93,6 +93,8 @@ class FeeStress:
     spent: float
     pnl: float
     roi: float
+    roi_ci_low: float
+    roi_ci_high: float
 
 
 @dataclass(frozen=True)
@@ -1859,21 +1861,34 @@ def summarize_fee_stress(
     results: list[Result],
     *,
     fee_multipliers: tuple[float, ...] = (0.0, 0.5, 1.0, 2.0),
+    bootstrap_samples: int = 5_000,
+    bootstrap_block_size: int = 1,
+    confidence: float = 0.95,
+    seed: int = 1729,
 ) -> list[FeeStress]:
-    """Reprice observed fills under fixed multiples of their simulated fees."""
+    """Reprice observed fills under fixed fee multiples with block intervals."""
     if not fee_multipliers:
         raise ValueError("fee_multipliers must not be empty")
     if any(not math.isfinite(value) or value < 0 for value in fee_multipliers):
         raise ValueError("fee_multipliers must contain finite non-negative values")
+    if bootstrap_samples <= 0:
+        raise ValueError("bootstrap_samples must be positive")
+    if bootstrap_block_size <= 0:
+        raise ValueError("bootstrap_block_size must be positive")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
 
     rows_out: list[FeeStress] = []
     keys = sorted({(row.source_kind, row.cutoff) for row in results})
     for source, cutoff in keys:
-        rows = [
-            row
-            for row in results
-            if row.source_kind == source and row.cutoff == cutoff
-        ]
+        rows = sorted(
+            (
+                row
+                for row in results
+                if row.source_kind == source and row.cutoff == cutoff
+            ),
+            key=lambda row: row.market_start_ts,
+        )
         nominal_cost = sum(row.average_price * row.shares for row in rows)
         observed_fees = sum(
             row.fee_bps / 10_000 * row.average_price * row.shares
@@ -1884,6 +1899,27 @@ def summarize_fee_stress(
             stressed_fees = multiplier * observed_fees
             spent = nominal_cost + stressed_fees
             pnl = gross_pnl - stressed_fees
+            rng = random.Random(f"{seed}:fee-stress:{source}:{cutoff}")
+            bootstrap_rois: list[float] = []
+            for _ in range(bootstrap_samples):
+                draw = [
+                    rows[index]
+                    for index in _resample_indices(
+                        len(rows), bootstrap_block_size, rng
+                    )
+                ]
+                draw_cost = sum(row.average_price * row.shares for row in draw)
+                draw_observed_fees = sum(
+                    row.fee_bps / 10_000 * row.average_price * row.shares
+                    for row in draw
+                )
+                draw_fees = multiplier * draw_observed_fees
+                draw_pnl = sum(row.pnl for row in draw) + (
+                    1 - multiplier
+                ) * draw_observed_fees
+                bootstrap_rois.append(draw_pnl / (draw_cost + draw_fees))
+            bootstrap_rois.sort()
+            tail = (1 - confidence) / 2
             rows_out.append(
                 FeeStress(
                     source_kind=source,
@@ -1893,6 +1929,8 @@ def summarize_fee_stress(
                     spent=spent,
                     pnl=pnl,
                     roi=pnl / spent,
+                    roi_ci_low=_percentile(bootstrap_rois, tail),
+                    roi_ci_high=_percentile(bootstrap_rois, 1 - tail),
                 )
             )
     return rows_out
@@ -2438,13 +2476,19 @@ def format_report(
             f"{row.fee_roi_drag_ci_high:>7.1%}]  "
             f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
         )
-    fee_stress_rows = summarize_fee_stress(results)
+    fee_stress_rows = summarize_fee_stress(
+        results,
+        bootstrap_samples=bootstrap_samples,
+        bootstrap_block_size=bootstrap_block_size,
+        confidence=0.95,
+        seed=seed,
+    )
     lines.extend(
         [
             "",
             (
                 "fee_stress source  cutoff  fee_multiple  fee_usdc  "
-                "spent_usdc  pnl_usdc      roi"
+                "spent_usdc  pnl_usdc      roi       roi_95%_ci"
             ),
         ]
     )
@@ -2452,7 +2496,8 @@ def format_report(
         lines.append(
             f"fee_stress {row.source_kind:<8} {row.cutoff:>4}s  "
             f"{row.fee_multiplier:>10.1f}x  {row.fees_paid:>8.2f}  "
-            f"{row.spent:>10.2f}  {row.pnl:>8.2f}  {row.roi:>7.1%}"
+            f"{row.spent:>10.2f}  {row.pnl:>8.2f}  {row.roi:>7.1%}  "
+            f"[{row.roi_ci_low:>7.1%}, {row.roi_ci_high:>7.1%}]"
         )
     lines.extend(
         [
@@ -2614,7 +2659,7 @@ def format_report(
     lines.append(
         "Fee stress: fixed 0x, 0.5x, 1x, and 2x scenarios rescale only the observed "
         "fees on identical fills; 1x reproduces realized spent, PnL, and ROI. These "
-        "deterministic scenarios have no separate confidence intervals."
+        "scenarios use identical moving-block resamples for their 95% ROI intervals."
     )
     lines.append(
         "Hit-rate hurdle: share_hit weights realized outcomes by filled shares; "

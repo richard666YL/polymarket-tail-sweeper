@@ -865,7 +865,9 @@ class StatisticalReportTests(unittest.TestCase):
                     average_price=0.5,
                     fee_bps=100,
                 ),
-            ]
+            ],
+            bootstrap_samples=100,
+            seed=42,
         )
         self.assertEqual(
             [row.fee_multiplier for row in fee_stress],
@@ -877,9 +879,14 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertAlmostEqual(fee_stress[2].pnl, fee_summary.pnl)
         self.assertAlmostEqual(fee_stress[2].roi, fee_summary.roi)
         self.assertAlmostEqual(fee_stress[3].fees_paid, 0.4)
+        for row in fee_stress:
+            self.assertLessEqual(row.roi_ci_low, row.roi)
+            self.assertGreaterEqual(row.roi_ci_high, row.roi)
 
         with self.assertRaisesRegex(ValueError, "finite non-negative"):
             summarize_fee_stress(results, fee_multipliers=(-1.0,))
+        with self.assertRaisesRegex(ValueError, "bootstrap_samples"):
+            summarize_fee_stress(results, bootstrap_samples=0)
 
         hurdle_summary = summarize_results(
             [
@@ -1098,6 +1105,7 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("fee_stress", report)
         self.assertIn("2.0x", report)
         self.assertIn("1x reproduces realized", report)
+        self.assertIn("identical moving-block resamples", report)
         self.assertIn("identical fills", report)
         self.assertIn("share_hit", report)
         self.assertIn("break_even", report)
