@@ -110,6 +110,8 @@ class CalibrationBin:
     realized_hit_rate: float
     calibration_gap: float
     brier_score: float
+    share_weighted_slippage_bps: float
+    cost_weighted_fee_bps: float
 
 
 @dataclass(frozen=True)
@@ -1953,6 +1955,8 @@ def summarize_calibration_bins(
     for (source_kind, cutoff, bin_index), rows in sorted(grouped.items()):
         mean_probability = sum(row.average_price for row in rows) / len(rows)
         hit_rate = sum(row.won for row in rows) / len(rows)
+        total_shares = sum(row.shares for row in rows)
+        total_cost = sum(row.average_price * row.shares for row in rows)
         summaries.append(
             CalibrationBin(
                 source_kind=source_kind,
@@ -1969,6 +1973,17 @@ def summarize_calibration_bins(
                     (row.average_price - float(row.won)) ** 2 for row in rows
                 )
                 / len(rows),
+                share_weighted_slippage_bps=(
+                    sum(row.slippage_bps * row.shares for row in rows)
+                    / total_shares
+                ),
+                cost_weighted_fee_bps=(
+                    sum(
+                        row.fee_bps * row.average_price * row.shares
+                        for row in rows
+                    )
+                    / total_cost
+                ),
             )
         )
     return summaries
@@ -2601,7 +2616,8 @@ def format_report(
             "",
             (
                 "reliability_bins source  cutoff  probability_bin  trades  "
-                "mean_fill_p  realized_hit  gap_hit_minus_p  brier"
+                "mean_fill_p  realized_hit  gap_hit_minus_p  brier  "
+                "slippage_bps  fee_bps"
             ),
         ]
     )
@@ -2616,7 +2632,9 @@ def format_report(
             f"{probability_bin:>15}  {row.trades:>6}  "
             f"{row.mean_implied_probability:>11.1%}  "
             f"{row.realized_hit_rate:>12.1%}  {row.calibration_gap:>15.1%}  "
-            f"{row.brier_score:>5.3f}"
+            f"{row.brier_score:>5.3f}  "
+            f"{row.share_weighted_slippage_bps:>12.1f}  "
+            f"{row.cost_weighted_fee_bps:>7.1f}"
         )
     if any(row.trades < 10 for row in calibration_bins):
         lines.append(
@@ -2646,6 +2664,10 @@ def format_report(
     lines.append(
         "Slippage: share-weighted mean of 10,000 * (average fill price / best valid "
         "ask - 1); excludes taker fees."
+    )
+    lines.append(
+        "Price-bin execution costs: reliability rows reuse the fixed probability bins; "
+        "slippage is share-weighted and fee_bps is fill-cost-weighted within each bin."
     )
     lines.append(
         "Fee burden: fill-cost-weighted mean of 10,000 * taker fee / fill notional; "

@@ -965,8 +965,24 @@ class StatisticalReportTests(unittest.TestCase):
 
         calibration_bins = summarize_calibration_bins(
             [
-                self._result("a", -1, False, average_price=0.61),
-                self._result("b", 1, True, average_price=0.69),
+                self._result(
+                    "a",
+                    -1,
+                    False,
+                    shares=10,
+                    average_price=0.61,
+                    slippage_bps=10,
+                    fee_bps=100,
+                ),
+                self._result(
+                    "b",
+                    1,
+                    True,
+                    shares=30,
+                    average_price=0.69,
+                    slippage_bps=30,
+                    fee_bps=300,
+                ),
             ]
         )
         self.assertEqual(len(calibration_bins), 1)
@@ -975,6 +991,15 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertAlmostEqual(calibration_bins[0].mean_implied_probability, 0.65)
         self.assertAlmostEqual(calibration_bins[0].realized_hit_rate, 0.5)
         self.assertAlmostEqual(calibration_bins[0].calibration_gap, -0.15)
+        self.assertAlmostEqual(
+            calibration_bins[0].share_weighted_slippage_bps,
+            25.0,
+        )
+        self.assertAlmostEqual(
+            calibration_bins[0].cost_weighted_fee_bps,
+            (100 * 0.61 * 10 + 300 * 0.69 * 30)
+            / (0.61 * 10 + 0.69 * 30),
+        )
         with self.assertRaises(ValueError):
             summarize_calibration_bins([], bin_count=0)
 
@@ -1107,6 +1132,7 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("1x reproduces realized", report)
         self.assertIn("identical moving-block resamples", report)
         self.assertIn("identical fills", report)
+        self.assertIn("Price-bin execution costs", report)
         self.assertIn("share_hit", report)
         self.assertIn("break_even", report)
         self.assertIn("mean_fill_p", report)
