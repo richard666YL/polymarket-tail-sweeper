@@ -288,6 +288,14 @@ def main() -> None:
             calibration_csv_path = write_calibration_csv(
                 calibration_rows or [],
                 Path(args.export_calibration_csv),
+                software_version=__version__,
+                code_revision=detect_code_revision(),
+                database_digest=database_sha256(settings.db_path),
+                requested_cutoffs=cutoffs,
+                stake=args.stake,
+                execution_latency_ms=args.latency_ms,
+                max_opening_offset_ms=args.max_opening_offset_ms,
+                max_reference_age_ms=args.max_reference_age_ms,
             )
             print(f"exported={calibration_csv_path}")
     elif args.command == "latency-sweep":

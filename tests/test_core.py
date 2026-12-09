@@ -1205,14 +1205,35 @@ class StatisticalReportTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             first = Path(directory) / "calibration.csv"
             repeated = Path(directory) / "calibration_repeated.csv"
-            write_calibration_csv(list(reversed(rows)), first)
-            write_calibration_csv(rows, repeated)
+            export_kwargs = {
+                "software_version": "0.91.0",
+                "code_revision": "a" * 40,
+                "database_digest": "b" * 64,
+                "requested_cutoffs": [60, 10, 60],
+                "stake": 25.0,
+                "execution_latency_ms": 250,
+                "max_opening_offset_ms": 1_000,
+                "max_reference_age_ms": None,
+            }
+            write_calibration_csv(
+                list(reversed(rows)), first, **export_kwargs
+            )
+            write_calibration_csv(rows, repeated, **export_kwargs)
 
             self.assertEqual(first.read_bytes(), repeated.read_bytes())
             with first.open(newline="", encoding="utf-8") as handle:
                 exported = list(csv.DictReader(handle))
 
         self.assertEqual(len(exported), 2)
+        self.assertEqual(exported[0]["schema_version"], "1")
+        self.assertEqual(exported[0]["software_version"], "0.91.0")
+        self.assertEqual(exported[0]["code_revision"], "a" * 40)
+        self.assertEqual(exported[0]["database_sha256"], "b" * 64)
+        self.assertEqual(exported[0]["requested_cutoffs"], "[10,60]")
+        self.assertEqual(exported[0]["stake"], "25")
+        self.assertEqual(exported[0]["execution_latency_ms"], "250")
+        self.assertEqual(exported[0]["max_opening_offset_ms"], "1000")
+        self.assertEqual(exported[0]["max_reference_age_ms"], "")
         self.assertEqual([int(row["bin_index"]) for row in exported], [2, 6])
         self.assertEqual(exported[0]["trades"], "1")
         self.assertIn("share_weighted_slippage_bps", exported[0])
@@ -1222,6 +1243,12 @@ class StatisticalReportTests(unittest.TestCase):
             float(exported[1]["cost_weighted_fee_bps"]),
             300.0,
         )
+        with self.assertRaisesRegex(ValueError, "database_digest"):
+            write_calibration_csv(
+                rows,
+                Path("unused.csv"),
+                **{**export_kwargs, "database_digest": "invalid"},
+            )
 
     def test_rejects_invalid_bootstrap_configuration(self) -> None:
         with self.assertRaises(ValueError):

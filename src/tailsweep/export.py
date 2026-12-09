@@ -52,6 +52,15 @@ STAKE_SWEEP_SCHEMA_VERSION = 1
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
 
 CALIBRATION_FIELDS = [
+    "schema_version",
+    "software_version",
+    "code_revision",
+    "database_sha256",
+    "requested_cutoffs",
+    "stake",
+    "execution_latency_ms",
+    "max_opening_offset_ms",
+    "max_reference_age_ms",
     "source_kind",
     "cutoff",
     "bin_index",
@@ -66,6 +75,7 @@ CALIBRATION_FIELDS = [
     "share_weighted_slippage_bps",
     "cost_weighted_fee_bps",
 ]
+CALIBRATION_SCHEMA_VERSION = 1
 
 FOLD_FIELDS = [
     "source_kind",
@@ -847,18 +857,50 @@ def write_calibration_chart(rows: list[CalibrationBin], path: Path) -> Path:
     return path
 
 
-def write_calibration_csv(rows: list[CalibrationBin], path: Path) -> Path:
-    """Write deterministic fixed-bin calibration and execution diagnostics."""
+def write_calibration_csv(
+    rows: list[CalibrationBin],
+    path: Path,
+    *,
+    software_version: str,
+    code_revision: str | None,
+    database_digest: str,
+    requested_cutoffs: list[int],
+    stake: float,
+    execution_latency_ms: int,
+    max_opening_offset_ms: int | None,
+    max_reference_age_ms: int | None,
+) -> Path:
+    """Write deterministic fixed-bin diagnostics with aggregate provenance."""
+    if re.fullmatch(r"[0-9a-f]{64}", database_digest) is None:
+        raise ValueError("database_digest must be 64 lowercase hex characters")
     path.parent.mkdir(parents=True, exist_ok=True)
     ordered = sorted(
         rows, key=lambda row: (row.source_kind, row.cutoff, row.bin_index)
     )
+    metadata: dict[str, Any] = {
+        "schema_version": CALIBRATION_SCHEMA_VERSION,
+        "software_version": software_version,
+        "code_revision": code_revision or "",
+        "database_sha256": database_digest,
+        "requested_cutoffs": json.dumps(
+            sorted(set(requested_cutoffs)), separators=(",", ":")
+        ),
+        "stake": format(stake, ".17g"),
+        "execution_latency_ms": execution_latency_ms,
+        "max_opening_offset_ms": (
+            "" if max_opening_offset_ms is None else max_opening_offset_ms
+        ),
+        "max_reference_age_ms": (
+            "" if max_reference_age_ms is None else max_reference_age_ms
+        ),
+    }
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=CALIBRATION_FIELDS)
         writer.writeheader()
         for row in ordered:
             raw = asdict(row)
-            writer.writerow(
+            exported = metadata.copy()
+            exported.update(
                 {
                     field: (
                         format(raw[field], ".17g")
@@ -866,8 +908,10 @@ def write_calibration_csv(rows: list[CalibrationBin], path: Path) -> Path:
                         else raw[field]
                     )
                     for field in CALIBRATION_FIELDS
+                    if field not in metadata
                 }
             )
+            writer.writerow(exported)
     return path
 
 
