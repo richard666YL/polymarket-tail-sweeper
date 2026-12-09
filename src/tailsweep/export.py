@@ -76,6 +76,7 @@ CALIBRATION_FIELDS = [
     "cost_weighted_fee_bps",
 ]
 CALIBRATION_SCHEMA_VERSION = 1
+CALIBRATION_MANIFEST_SCHEMA_VERSION = 1
 
 FOLD_FIELDS = [
     "source_kind",
@@ -912,6 +913,29 @@ def write_calibration_csv(
                 }
             )
             writer.writerow(exported)
+    manifest = {
+        "schema_version": CALIBRATION_MANIFEST_SCHEMA_VERSION,
+        "artifact": {
+            "format": "calibration_csv",
+            "rows": len(ordered),
+            "sha256": file_sha256(path),
+        },
+        "software_version": software_version,
+        "code_revision": code_revision,
+        "database_sha256": database_digest,
+        "parameters": {
+            "requested_cutoffs": sorted(set(requested_cutoffs)),
+            "stake": stake,
+            "execution_latency_ms": execution_latency_ms,
+            "max_opening_offset_ms": max_opening_offset_ms,
+            "max_reference_age_ms": max_reference_age_ms,
+        },
+    }
+    manifest_path = path.with_suffix(path.suffix + ".manifest.json")
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
     return path
 
 

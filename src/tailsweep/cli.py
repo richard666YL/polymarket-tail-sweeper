@@ -298,6 +298,10 @@ def main() -> None:
                 max_reference_age_ms=args.max_reference_age_ms,
             )
             print(f"exported={calibration_csv_path}")
+            print(
+                "exported="
+                f"{calibration_csv_path.with_suffix(calibration_csv_path.suffix + '.manifest.json')}"
+            )
     elif args.command == "latency-sweep":
         cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
         if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):

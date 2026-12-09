@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import unittest
@@ -1206,7 +1207,7 @@ class StatisticalReportTests(unittest.TestCase):
             first = Path(directory) / "calibration.csv"
             repeated = Path(directory) / "calibration_repeated.csv"
             export_kwargs = {
-                "software_version": "0.91.0",
+                "software_version": "0.92.0",
                 "code_revision": "a" * 40,
                 "database_digest": "b" * 64,
                 "requested_cutoffs": [60, 10, 60],
@@ -1221,12 +1222,30 @@ class StatisticalReportTests(unittest.TestCase):
             write_calibration_csv(rows, repeated, **export_kwargs)
 
             self.assertEqual(first.read_bytes(), repeated.read_bytes())
+            first_manifest = first.with_suffix(first.suffix + ".manifest.json")
+            repeated_manifest = repeated.with_suffix(
+                repeated.suffix + ".manifest.json"
+            )
+            self.assertEqual(
+                first_manifest.read_bytes(), repeated_manifest.read_bytes()
+            )
+            manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
+            first_digest = hashlib.sha256(first.read_bytes()).hexdigest()
             with first.open(newline="", encoding="utf-8") as handle:
                 exported = list(csv.DictReader(handle))
 
+            empty = Path(directory) / "empty.csv"
+            write_calibration_csv([], empty, **export_kwargs)
+            empty_manifest = json.loads(
+                empty.with_suffix(empty.suffix + ".manifest.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            empty_digest = hashlib.sha256(empty.read_bytes()).hexdigest()
+
         self.assertEqual(len(exported), 2)
         self.assertEqual(exported[0]["schema_version"], "1")
-        self.assertEqual(exported[0]["software_version"], "0.91.0")
+        self.assertEqual(exported[0]["software_version"], "0.92.0")
         self.assertEqual(exported[0]["code_revision"], "a" * 40)
         self.assertEqual(exported[0]["database_sha256"], "b" * 64)
         self.assertEqual(exported[0]["requested_cutoffs"], "[10,60]")
@@ -1234,6 +1253,28 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertEqual(exported[0]["execution_latency_ms"], "250")
         self.assertEqual(exported[0]["max_opening_offset_ms"], "1000")
         self.assertEqual(exported[0]["max_reference_age_ms"], "")
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(
+            manifest["artifact"],
+            {
+                "format": "calibration_csv",
+                "rows": 2,
+                "sha256": first_digest,
+            },
+        )
+        self.assertEqual(manifest["software_version"], "0.92.0")
+        self.assertEqual(manifest["code_revision"], "a" * 40)
+        self.assertEqual(manifest["database_sha256"], "b" * 64)
+        self.assertEqual(
+            manifest["parameters"],
+            {
+                "requested_cutoffs": [10, 60],
+                "stake": 25.0,
+                "execution_latency_ms": 250,
+                "max_opening_offset_ms": 1_000,
+                "max_reference_age_ms": None,
+            },
+        )
         self.assertEqual([int(row["bin_index"]) for row in exported], [2, 6])
         self.assertEqual(exported[0]["trades"], "1")
         self.assertIn("share_weighted_slippage_bps", exported[0])
@@ -1243,6 +1284,8 @@ class StatisticalReportTests(unittest.TestCase):
             float(exported[1]["cost_weighted_fee_bps"]),
             300.0,
         )
+        self.assertEqual(empty_manifest["artifact"]["rows"], 0)
+        self.assertEqual(empty_manifest["artifact"]["sha256"], empty_digest)
         with self.assertRaisesRegex(ValueError, "database_digest"):
             write_calibration_csv(
                 rows,
