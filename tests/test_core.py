@@ -38,6 +38,7 @@ from tailsweep.export import (
     verify_stake_sweep_csv,
     verify_walk_forward_manifest,
     write_calibration_chart,
+    write_calibration_csv,
     write_stake_sweep_chart,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -1177,6 +1178,50 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("block_size=2", report)
         self.assertIn("latency_ms=[0]", report)
         self.assertIn("Degenerate bootstrap warning", report)
+
+    def test_calibration_csv_is_deterministic_and_complete(self) -> None:
+        rows = summarize_calibration_bins(
+            [
+                self._result(
+                    "high",
+                    1,
+                    True,
+                    shares=30,
+                    average_price=0.69,
+                    slippage_bps=30,
+                    fee_bps=300,
+                ),
+                self._result(
+                    "low",
+                    -1,
+                    False,
+                    shares=10,
+                    average_price=0.21,
+                    slippage_bps=10,
+                    fee_bps=100,
+                ),
+            ]
+        )
+        with TemporaryDirectory() as directory:
+            first = Path(directory) / "calibration.csv"
+            repeated = Path(directory) / "calibration_repeated.csv"
+            write_calibration_csv(list(reversed(rows)), first)
+            write_calibration_csv(rows, repeated)
+
+            self.assertEqual(first.read_bytes(), repeated.read_bytes())
+            with first.open(newline="", encoding="utf-8") as handle:
+                exported = list(csv.DictReader(handle))
+
+        self.assertEqual(len(exported), 2)
+        self.assertEqual([int(row["bin_index"]) for row in exported], [2, 6])
+        self.assertEqual(exported[0]["trades"], "1")
+        self.assertIn("share_weighted_slippage_bps", exported[0])
+        self.assertIn("cost_weighted_fee_bps", exported[0])
+        self.assertEqual(float(exported[0]["share_weighted_slippage_bps"]), 10.0)
+        self.assertAlmostEqual(
+            float(exported[1]["cost_weighted_fee_bps"]),
+            300.0,
+        )
 
     def test_rejects_invalid_bootstrap_configuration(self) -> None:
         with self.assertRaises(ValueError):

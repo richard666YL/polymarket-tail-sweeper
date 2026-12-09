@@ -51,6 +51,22 @@ STAKE_SWEEP_FIELDS = [
 STAKE_SWEEP_SCHEMA_VERSION = 1
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
 
+CALIBRATION_FIELDS = [
+    "source_kind",
+    "cutoff",
+    "bin_index",
+    "bin_count",
+    "lower_probability",
+    "upper_probability",
+    "trades",
+    "mean_implied_probability",
+    "realized_hit_rate",
+    "calibration_gap",
+    "brier_score",
+    "share_weighted_slippage_bps",
+    "cost_weighted_fee_bps",
+]
+
 FOLD_FIELDS = [
     "source_kind",
     "fold",
@@ -828,6 +844,30 @@ def write_calibration_chart(rows: list[CalibrationBin], path: Path) -> Path:
         ]
     )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def write_calibration_csv(rows: list[CalibrationBin], path: Path) -> Path:
+    """Write deterministic fixed-bin calibration and execution diagnostics."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = sorted(
+        rows, key=lambda row: (row.source_kind, row.cutoff, row.bin_index)
+    )
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CALIBRATION_FIELDS)
+        writer.writeheader()
+        for row in ordered:
+            raw = asdict(row)
+            writer.writerow(
+                {
+                    field: (
+                        format(raw[field], ".17g")
+                        if isinstance(raw[field], float)
+                        else raw[field]
+                    )
+                    for field in CALIBRATION_FIELDS
+                }
+            )
     return path
 
 

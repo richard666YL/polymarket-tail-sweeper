@@ -22,7 +22,8 @@ tailsweep discover
 tailsweep collect --markets 3
 tailsweep backtest --cutoffs 60,30,10 --stake 25
 tailsweep backtest --cutoffs 60,30,10 --stake 25 \
-  --export-calibration-svg results/calibration.svg
+  --export-calibration-svg results/calibration.svg \
+  --export-calibration-csv results/calibration.csv
 ```
 
 持续采集：
@@ -105,6 +106,10 @@ CHAINLINK_API_KEY=...
 分箱会损失区间内部信息，且尾部区间可能只有极少市场；少于 10 个市场的观测区间会明确警告为描述性结果。ECE 区间刻画这批时间相关市场在固定分箱口径下的抽样变化，但不修正分箱选择、信号筛选或小样本向上偏差。当前不为单个稀疏分箱或 MCE 给出独立置信区间，也不把多个分箱当作相互独立检验；尤其 MCE 天然会挑中最极端的一格。正式解释应优先结合 ECE 区间、样本支持和更多真实市场，而不是把较小 ECE 或较大 MCE 单独当成模型证据。
 
 `--export-calibration-svg` 把同一批固定分箱画成确定性 reliability diagram：横轴为区间内平均成交概率，纵轴为实现命中率，虚线对角线代表理想校准；点面积随真实市场数增加，tooltip 保留区间、市场数、gap 和 Brier。图只绘制已观察分箱，空数据时明确显示空状态，不生成示例点。连线仅帮助识别分箱顺序，不代表连续拟合函数；点离对角线较远也可能只是小样本波动，因此必须与分箱支持、整体区块区间及原表共同解释。
+
+`--export-calibration-csv` 按 `source_kind → cutoff → bin_index` 确定性排序导出同一固定分箱，包含区间边界、市场数、平均成交概率、实现命中率、gap、Brier、滑点和费率负担。CSV 只含聚合诊断，不写入市场 slug、订单簿、数据库路径、凭据或原始采集数据；重复使用相同代码和输入会生成相同字节内容，便于审计与外部制图。
+
+CSV 本身不证明输入数据库或代码版本未变化，因此正式研究仍应保存运行命令、版本 SHA 与数据库摘要；不得把不同输入生成的 CSV 当作同一次实验直接拼接。
 
 该诊断按市场等权，避免较深盘口因成交份额更大而机械地主导概率准确性；它仍使用实际 ask 成交均价，因此会混合市场概率、买卖价差和跨档滑点。样本还由参考信号选择，并非所有合约的无条件校准样本；代理 TWAP、结算误差、市场重叠和多次查看结果都可能造成偏差。校准 gap 区间不是因果效应、策略 alpha 或未来盈利保证，少于 20 个市场时仍只能探索性描述。
 

@@ -34,6 +34,7 @@ from .export import (
     verify_stake_sweep_csv,
     verify_walk_forward_manifest,
     write_calibration_chart,
+    write_calibration_csv,
     write_stake_sweep_chart,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -62,6 +63,10 @@ def _parser() -> argparse.ArgumentParser:
     backtest.add_argument("--max-reference-age-ms", type=int)
     backtest.add_argument(
         "--export-calibration-svg", help="write deterministic reliability diagram"
+    )
+    backtest.add_argument(
+        "--export-calibration-csv",
+        help="write deterministic fixed-bin calibration and execution diagnostics",
     )
     backtest.add_argument(
         "--economic-direction-benchmark",
@@ -270,12 +275,21 @@ def main() -> None:
                     )
                 )
             )
+        calibration_rows = None
+        if args.export_calibration_svg or args.export_calibration_csv:
+            calibration_rows = summarize_calibration_bins(run.results)
         if args.export_calibration_svg:
             calibration_path = write_calibration_chart(
-                summarize_calibration_bins(run.results),
+                calibration_rows or [],
                 Path(args.export_calibration_svg),
             )
             print(f"exported={calibration_path}")
+        if args.export_calibration_csv:
+            calibration_csv_path = write_calibration_csv(
+                calibration_rows or [],
+                Path(args.export_calibration_csv),
+            )
+            print(f"exported={calibration_csv_path}")
     elif args.command == "latency-sweep":
         cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
         if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):
