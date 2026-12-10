@@ -204,6 +204,13 @@ class Eligibility:
     partial_fills: int
     partial_fill_rate: float | None
     mean_stake_utilization: float | None
+    timeline_start_ts: int | None = None
+    timeline_end_ts: int | None = None
+    observed_time_slots: int = 0
+    expected_time_slots: int = 0
+    missing_time_slots: int = 0
+    irregular_time_slots: int = 0
+    timeline_coverage_rate: float | None = None
 
 
 @dataclass(frozen=True)
@@ -445,6 +452,35 @@ def _opening_reference(db: sqlite3.Connection, start_ms: int, official: int) -> 
     ).fetchone()
 
 
+def _timeline_coverage(
+    timestamps: list[int],
+) -> tuple[int | None, int | None, int, int, int, int, float | None]:
+    """Measure observed five-minute slots between the first and last timestamp."""
+    observed = sorted(set(timestamps))
+    if not observed:
+        return None, None, 0, 0, 0, 0, None
+    timeline_start = observed[0]
+    timeline_end = observed[-1]
+    expected_slots = (
+        (timeline_end - timeline_start) // MARKET_INTERVAL_SECONDS + 1
+    )
+    on_grid_slots = sum(
+        (timestamp - timeline_start) % MARKET_INTERVAL_SECONDS == 0
+        for timestamp in observed
+    )
+    missing_slots = expected_slots - on_grid_slots
+    irregular_slots = len(observed) - on_grid_slots
+    return (
+        timeline_start,
+        timeline_end,
+        len(observed),
+        expected_slots,
+        missing_slots,
+        irregular_slots,
+        on_grid_slots / expected_slots,
+    )
+
+
 def run_backtest_detailed(
     path: Path,
     cutoffs: list[int],
@@ -467,7 +503,19 @@ def run_backtest_detailed(
     counters: dict[tuple[str, int], dict[str, int]] = {}
     stake_utilization_sums: dict[tuple[str, int], float] = {}
     try:
-        database_markets = db.execute("SELECT COUNT(*) FROM markets").fetchone()[0]
+        stored_market_rows = db.execute(
+            "SELECT start_ts FROM markets ORDER BY start_ts"
+        ).fetchall()
+        database_markets = len(stored_market_rows)
+        (
+            timeline_start,
+            timeline_end,
+            observed_time_slots,
+            expected_time_slots,
+            missing_time_slots,
+            irregular_time_slots,
+            timeline_coverage_rate,
+        ) = _timeline_coverage([row["start_ts"] for row in stored_market_rows])
         markets = db.execute(
             "SELECT * FROM markets WHERE resolved_outcome IN ('Up','Down') ORDER BY start_ts"
         ).fetchall()
@@ -601,6 +649,13 @@ def run_backtest_detailed(
                     if counter["eligible"]
                     else None
                 ),
+                timeline_start_ts=timeline_start,
+                timeline_end_ts=timeline_end,
+                observed_time_slots=observed_time_slots,
+                expected_time_slots=expected_time_slots,
+                missing_time_slots=missing_time_slots,
+                irregular_time_slots=irregular_time_slots,
+                timeline_coverage_rate=timeline_coverage_rate,
                 **counter,
             )
         )
@@ -1026,23 +1081,15 @@ def run_walk_forward(
                 for row in rows.values()
             }
         )
-        if observed_timestamps:
-            timeline_start = observed_timestamps[0]
-            timeline_end = observed_timestamps[-1]
-            expected_time_slots = (
-                (timeline_end - timeline_start) // MARKET_INTERVAL_SECONDS + 1
-            )
-            on_grid_slots = sum(
-                (timestamp - timeline_start) % MARKET_INTERVAL_SECONDS == 0
-                for timestamp in observed_timestamps
-            )
-            missing_time_slots = expected_time_slots - on_grid_slots
-            irregular_time_slots = len(observed_timestamps) - on_grid_slots
-            timeline_coverage_rate = on_grid_slots / expected_time_slots
-        else:
-            timeline_start = timeline_end = None
-            expected_time_slots = missing_time_slots = irregular_time_slots = 0
-            timeline_coverage_rate = None
+        (
+            timeline_start,
+            timeline_end,
+            observed_time_slots,
+            expected_time_slots,
+            missing_time_slots,
+            irregular_time_slots,
+            timeline_coverage_rate,
+        ) = _timeline_coverage(observed_timestamps)
         ordered_slugs = sorted(
             common_slugs,
             key=lambda slug: by_cutoff[cutoffs[0]][slug].market_start_ts,
@@ -1061,7 +1108,7 @@ def run_walk_forward(
                 ),
                 timeline_start_ts=timeline_start,
                 timeline_end_ts=timeline_end,
-                observed_time_slots=len(observed_timestamps),
+                observed_time_slots=observed_time_slots,
                 expected_time_slots=expected_time_slots,
                 missing_time_slots=missing_time_slots,
                 irregular_time_slots=irregular_time_slots,
@@ -2768,7 +2815,8 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
     lines = [
         (
             "data_quality source  cutoff  stored  candidates  resolved_rate  eligible  "
-            "eligible_rate  missing_open  missing_cutoff  missing_book  no_fill  "
+            "eligible_rate  timeline  missing_slots  irregular_slots  "
+            "missing_open  missing_cutoff  missing_book  no_fill  "
             "excluded_open  excluded_ref  partial_fills  partial_rate  mean_stake_use"
         )
     ]
@@ -2793,11 +2841,19 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
             if row.mean_stake_utilization is not None
             else f"{'n/a':>14}"
         )
+        timeline = (
+            f"{row.expected_time_slots - row.missing_time_slots}/"
+            f"{row.expected_time_slots}={row.timeline_coverage_rate:.1%}"
+            if row.timeline_coverage_rate is not None
+            else "n/a"
+        )
         lines.append(
             f"data_quality {row.source_kind:<8} {row.cutoff:>4}s  "
             f"{row.database_markets:>6}  {row.candidate_markets:>10}  "
             f"{resolution_rate}  {row.eligible:>8}  "
             f"{eligible_rate}  "
+            f"{timeline:>16}  {row.missing_time_slots:>13}  "
+            f"{row.irregular_time_slots:>15}  "
             f"{row.missing_opening_reference:>12}  "
             f"{row.missing_cutoff_reference:>14}  {row.missing_book:>12}  "
             f"{row.no_fill:>7}  {row.excluded_opening_offset:>13}  "
@@ -2809,6 +2865,11 @@ def format_eligibility_report(rows: list[Eligibility]) -> str:
         "excluded_open counts markets whose selected opening reference exceeded "
         "the predeclared maximum offset; excluded_ref counts cutoff references "
         "older than the predeclared maximum age."
+    )
+    lines.append(
+        "timeline measures unique stored market starts on the five-minute grid "
+        "between the first and last stored market; missing slots expose collection "
+        "outages that stored-market eligibility rates cannot detect."
     )
     return "\n".join(lines)
 
