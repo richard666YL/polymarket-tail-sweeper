@@ -1221,7 +1221,7 @@ class StatisticalReportTests(unittest.TestCase):
             database.write_bytes(b"calibration research snapshot")
             database_digest = hashlib.sha256(database.read_bytes()).hexdigest()
             export_kwargs = {
-                "software_version": "0.94.0",
+                "software_version": "0.95.0",
                 "code_revision": "a" * 40,
                 "database_digest": database_digest,
                 "requested_cutoffs": [60, 10, 60],
@@ -1322,9 +1322,30 @@ class StatisticalReportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "row count mismatch"):
                 verify_calibration_export(wrong_count_csv)
 
+            semantic_csv = Path(directory) / "semantic_tamper.csv"
+            semantic_rows = [dict(row) for row in exported]
+            semantic_rows[0]["calibration_gap"] = "0"
+            with semantic_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(
+                    handle, fieldnames=list(semantic_rows[0])
+                )
+                writer.writeheader()
+                writer.writerows(semantic_rows)
+            semantic_manifest = manifest | {
+                "artifact": manifest["artifact"]
+                | {"sha256": hashlib.sha256(semantic_csv.read_bytes()).hexdigest()}
+            }
+            semantic_csv.with_suffix(
+                semantic_csv.suffix + ".manifest.json"
+            ).write_text(
+                json.dumps(semantic_manifest, sort_keys=True), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "calibration_gap is inconsistent"):
+                verify_calibration_export(semantic_csv)
+
         self.assertEqual(len(exported), 2)
         self.assertEqual(exported[0]["schema_version"], "2")
-        self.assertEqual(exported[0]["software_version"], "0.94.0")
+        self.assertEqual(exported[0]["software_version"], "0.95.0")
         self.assertEqual(exported[0]["code_revision"], "a" * 40)
         self.assertEqual(exported[0]["database_sha256"], database_digest)
         self.assertEqual(exported[0]["requested_cutoffs"], "[10,60]")
@@ -1341,7 +1362,7 @@ class StatisticalReportTests(unittest.TestCase):
                 "sha256": first_digest,
             },
         )
-        self.assertEqual(manifest["software_version"], "0.94.0")
+        self.assertEqual(manifest["software_version"], "0.95.0")
         self.assertEqual(manifest["code_revision"], "a" * 40)
         self.assertEqual(manifest["database_sha256"], database_digest)
         self.assertEqual(

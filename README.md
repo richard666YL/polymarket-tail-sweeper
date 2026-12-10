@@ -121,7 +121,7 @@ tailsweep verify-calibration-export results/calibration.csv \
   --database data/research-snapshot.db
 ```
 
-核验会检查 manifest schema、CSV SHA-256、实际行数、列结构、逐行实验元数据及可选数据库摘要。它能发现缺失或意外修改，但不是数字签名；若攻击者同时替换 CSV、manifest 与数据库，仍需依靠独立保存的 commit SHA 和可信归档识别。
+核验会检查 manifest schema、CSV SHA-256、实际行数、列结构、逐行实验元数据及可选数据库摘要；同时验证概率与 Brier 的合法范围、固定分箱边界、Wilson 区间顺序、`gap = hit rate - mean probability` 恒等式、非负执行成本，以及 `source → cutoff → bin` 的严格排序与唯一性。这样即使外部工具重写了 manifest 摘要，语义损坏的聚合表也不会静默通过。它仍不是数字签名；若攻击者同时构造内部一致的 CSV、manifest 与数据库，仍需依靠独立保存的 commit SHA 和可信归档识别。
 
 该诊断按市场等权，避免较深盘口因成交份额更大而机械地主导概率准确性；它仍使用实际 ask 成交均价，因此会混合市场概率、买卖价差和跨档滑点。样本还由参考信号选择，并非所有合约的无条件校准样本；代理 TWAP、结算误差、市场重叠和多次查看结果都可能造成偏差。校准 gap 区间不是因果效应、策略 alpha 或未来盈利保证，少于 20 个市场时仍只能探索性描述。
 

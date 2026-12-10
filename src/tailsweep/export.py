@@ -1086,6 +1086,75 @@ def verify_calibration_export(
     for row_number, raw_row in enumerate(raw_rows, start=2):
         if any(raw_row[field] != value for field, value in expected_metadata.items()):
             raise ValueError(f"inconsistent calibration provenance at row {row_number}")
+    previous_key: tuple[str, int, int] | None = None
+    for row_number, raw_row in enumerate(raw_rows, start=2):
+        source_kind = raw_row["source_kind"]
+        cutoff = _stake_csv_int(raw_row["cutoff"], "cutoff")
+        bin_index = _stake_csv_int(raw_row["bin_index"], "bin_index")
+        bin_count = _stake_csv_int(raw_row["bin_count"], "bin_count")
+        trades = _stake_csv_int(raw_row["trades"], "trades")
+        if not source_kind:
+            raise ValueError(f"empty source_kind at row {row_number}")
+        if cutoff <= 0 or bin_count <= 0 or not 0 <= bin_index < bin_count:
+            raise ValueError(f"invalid calibration bin coordinates at row {row_number}")
+        if trades <= 0:
+            raise ValueError(f"trades must be positive at row {row_number}")
+        lower_probability = _stake_csv_float(
+            raw_row["lower_probability"], "lower_probability"
+        )
+        upper_probability = _stake_csv_float(
+            raw_row["upper_probability"], "upper_probability"
+        )
+        mean_probability = _stake_csv_float(
+            raw_row["mean_implied_probability"], "mean_implied_probability"
+        )
+        hit_rate = _stake_csv_float(
+            raw_row["realized_hit_rate"], "realized_hit_rate"
+        )
+        calibration_gap = _stake_csv_float(
+            raw_row["calibration_gap"], "calibration_gap"
+        )
+        brier_score = _stake_csv_float(raw_row["brier_score"], "brier_score")
+        slippage_bps = _stake_csv_float(
+            raw_row["share_weighted_slippage_bps"],
+            "share_weighted_slippage_bps",
+        )
+        fee_bps = _stake_csv_float(
+            raw_row["cost_weighted_fee_bps"], "cost_weighted_fee_bps"
+        )
+        if not math.isclose(
+            lower_probability, bin_index / bin_count, abs_tol=1e-12
+        ) or not math.isclose(
+            upper_probability, (bin_index + 1) / bin_count, abs_tol=1e-12
+        ):
+            raise ValueError(f"calibration bin boundaries are inconsistent at row {row_number}")
+        if not lower_probability <= mean_probability <= upper_probability:
+            raise ValueError(f"mean probability falls outside its bin at row {row_number}")
+        if not 0 <= hit_rate <= 1 or not 0 <= brier_score <= 1:
+            raise ValueError(f"calibration metric outside [0,1] at row {row_number}")
+        if not math.isclose(
+            calibration_gap, hit_rate - mean_probability, abs_tol=1e-12
+        ):
+            raise ValueError(f"calibration_gap is inconsistent at row {row_number}")
+        if slippage_bps < 0 or fee_bps < 0:
+            raise ValueError(f"execution cost must be non-negative at row {row_number}")
+        if csv_schema_version >= 2:
+            hit_ci_low = _stake_csv_float(
+                raw_row["realized_hit_rate_ci_low"],
+                "realized_hit_rate_ci_low",
+            )
+            hit_ci_high = _stake_csv_float(
+                raw_row["realized_hit_rate_ci_high"],
+                "realized_hit_rate_ci_high",
+            )
+            if not 0 <= hit_ci_low <= hit_rate <= hit_ci_high <= 1:
+                raise ValueError(f"invalid hit-rate interval at row {row_number}")
+        key = (source_kind, cutoff, bin_index)
+        if previous_key is not None and key <= previous_key:
+            raise ValueError(
+                f"calibration rows are not strictly sorted and unique at row {row_number}"
+            )
+        previous_key = key
     database_verified = database_path is not None
     if database_path is not None:
         try:
