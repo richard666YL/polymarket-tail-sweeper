@@ -51,7 +51,7 @@ STAKE_SWEEP_FIELDS = [
 STAKE_SWEEP_SCHEMA_VERSION = 1
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
 
-CALIBRATION_FIELDS = [
+CALIBRATION_V1_FIELDS = [
     "schema_version",
     "software_version",
     "code_revision",
@@ -75,7 +75,12 @@ CALIBRATION_FIELDS = [
     "share_weighted_slippage_bps",
     "cost_weighted_fee_bps",
 ]
-CALIBRATION_SCHEMA_VERSION = 1
+CALIBRATION_FIELDS = (
+    CALIBRATION_V1_FIELDS[:18]
+    + ["realized_hit_rate_ci_low", "realized_hit_rate_ci_high"]
+    + CALIBRATION_V1_FIELDS[18:]
+)
+CALIBRATION_SCHEMA_VERSION = 2
 CALIBRATION_MANIFEST_SCHEMA_VERSION = 1
 
 FOLD_FIELDS = [
@@ -813,6 +818,8 @@ def write_calibration_chart(rows: list[CalibrationBin], path: Path) -> Path:
         for row in group_rows:
             x_value = x_position(row.mean_implied_probability)
             y_value = y_position(row.realized_hit_rate)
+            interval_low_y = y_position(row.realized_hit_rate_ci_low)
+            interval_high_y = y_position(row.realized_hit_rate_ci_high)
             radius = min(13.0, 4.0 + math.sqrt(row.trades))
             right_bracket = "]" if row.bin_index == row.bin_count - 1 else ")"
             bin_label = (
@@ -823,7 +830,10 @@ def write_calibration_chart(rows: list[CalibrationBin], path: Path) -> Path:
                 f"{source_kind} cutoff {cutoff}s; bin {bin_label}; markets "
                 f"{row.trades}; mean fill probability "
                 f"{row.mean_implied_probability:.1%}; realized hit "
-                f"{row.realized_hit_rate:.1%}; gap {row.calibration_gap:.1%}; "
+                f"{row.realized_hit_rate:.1%}; Wilson 95% interval "
+                f"[{row.realized_hit_rate_ci_low:.1%}, "
+                f"{row.realized_hit_rate_ci_high:.1%}]; "
+                f"gap {row.calibration_gap:.1%}; "
                 f"Brier {row.brier_score:.3f}"
             )
             lines.extend(
@@ -833,9 +843,16 @@ def write_calibration_chart(rows: list[CalibrationBin], path: Path) -> Path:
                         f'data-cutoff="{cutoff}" data-bin-index="{row.bin_index}" '
                         f'data-trades="{row.trades}" '
                         f'data-mean-fill-p="{row.mean_implied_probability:.12g}" '
-                        f'data-realized-hit="{row.realized_hit_rate:.12g}">'
+                        f'data-realized-hit="{row.realized_hit_rate:.12g}" '
+                        f'data-hit-ci-low="{row.realized_hit_rate_ci_low:.12g}" '
+                        f'data-hit-ci-high="{row.realized_hit_rate_ci_high:.12g}">'
                     ),
                     f"<title>{escape(tooltip)}</title>",
+                    (
+                        f'<line x1="{x_value:.2f}" y1="{interval_high_y:.2f}" '
+                        f'x2="{x_value:.2f}" y2="{interval_low_y:.2f}" '
+                        f'stroke="{color}" stroke-width="2" stroke-opacity="0.8"/>'
+                    ),
                     (
                         f'<circle cx="{x_value:.2f}" cy="{y_value:.2f}" '
                         f'r="{radius:.2f}" fill="{color}" fill-opacity="0.78" '
@@ -1034,7 +1051,11 @@ def verify_calibration_export(
         observed_digest = file_sha256(path)
         with path.open(encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
-            if reader.fieldnames != CALIBRATION_FIELDS:
+            if reader.fieldnames == CALIBRATION_FIELDS:
+                csv_schema_version = CALIBRATION_SCHEMA_VERSION
+            elif reader.fieldnames == CALIBRATION_V1_FIELDS:
+                csv_schema_version = 1
+            else:
                 raise ValueError("calibration CSV schema mismatch")
             raw_rows = list(reader)
     except (OSError, UnicodeError, csv.Error) as exc:
@@ -1044,7 +1065,7 @@ def verify_calibration_export(
     if len(raw_rows) != row_count:
         raise ValueError("calibration CSV row count mismatch")
     expected_metadata = {
-        "schema_version": str(CALIBRATION_SCHEMA_VERSION),
+        "schema_version": str(csv_schema_version),
         "software_version": software_version,
         "code_revision": code_revision or "",
         "database_sha256": database_digest,

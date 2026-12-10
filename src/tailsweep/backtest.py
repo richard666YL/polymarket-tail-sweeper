@@ -108,6 +108,8 @@ class CalibrationBin:
     trades: int
     mean_implied_probability: float
     realized_hit_rate: float
+    realized_hit_rate_ci_low: float
+    realized_hit_rate_ci_high: float
     calibration_gap: float
     brier_score: float
     share_weighted_slippage_bps: float
@@ -1612,6 +1614,26 @@ def _expected_calibration_error(
     return sum(abs(gap_sum) for gap_sum in gap_sums.values()) / len(rows)
 
 
+def _wilson_score_interval(successes: int, observations: int) -> tuple[float, float]:
+    """Two-sided 95% Wilson score interval for a binomial proportion."""
+    if observations <= 0 or not 0 <= successes <= observations:
+        raise ValueError("Wilson interval requires valid positive binomial counts")
+    z = 1.959963984540054
+    proportion = successes / observations
+    z_squared = z * z
+    denominator = 1 + z_squared / observations
+    center = (proportion + z_squared / (2 * observations)) / denominator
+    half_width = (
+        z
+        * math.sqrt(
+            proportion * (1 - proportion) / observations
+            + z_squared / (4 * observations * observations)
+        )
+        / denominator
+    )
+    return max(0.0, center - half_width), min(1.0, center + half_width)
+
+
 def _bootstrap_expected_calibration_error(
     rows: list[Result],
     *,
@@ -1954,7 +1976,9 @@ def summarize_calibration_bins(
     summaries: list[CalibrationBin] = []
     for (source_kind, cutoff, bin_index), rows in sorted(grouped.items()):
         mean_probability = sum(row.average_price for row in rows) / len(rows)
-        hit_rate = sum(row.won for row in rows) / len(rows)
+        wins = sum(row.won for row in rows)
+        hit_rate = wins / len(rows)
+        hit_rate_ci_low, hit_rate_ci_high = _wilson_score_interval(wins, len(rows))
         total_shares = sum(row.shares for row in rows)
         total_cost = sum(row.average_price * row.shares for row in rows)
         summaries.append(
@@ -1968,6 +1992,8 @@ def summarize_calibration_bins(
                 trades=len(rows),
                 mean_implied_probability=mean_probability,
                 realized_hit_rate=hit_rate,
+                realized_hit_rate_ci_low=hit_rate_ci_low,
+                realized_hit_rate_ci_high=hit_rate_ci_high,
                 calibration_gap=hit_rate - mean_probability,
                 brier_score=sum(
                     (row.average_price - float(row.won)) ** 2 for row in rows
@@ -2616,7 +2642,7 @@ def format_report(
             "",
             (
                 "reliability_bins source  cutoff  probability_bin  trades  "
-                "mean_fill_p  realized_hit  gap_hit_minus_p  brier  "
+                "mean_fill_p  realized_hit  hit_95%_ci  gap_hit_minus_p  brier  "
                 "slippage_bps  fee_bps"
             ),
         ]
@@ -2631,7 +2657,10 @@ def format_report(
             f"reliability_bins {row.source_kind:<8} {row.cutoff:>4}s  "
             f"{probability_bin:>15}  {row.trades:>6}  "
             f"{row.mean_implied_probability:>11.1%}  "
-            f"{row.realized_hit_rate:>12.1%}  {row.calibration_gap:>15.1%}  "
+            f"{row.realized_hit_rate:>12.1%}  "
+            f"[{row.realized_hit_rate_ci_low:>6.1%}, "
+            f"{row.realized_hit_rate_ci_high:>6.1%}]  "
+            f"{row.calibration_gap:>15.1%}  "
             f"{row.brier_score:>5.3f}  "
             f"{row.share_weighted_slippage_bps:>12.1f}  "
             f"{row.cost_weighted_fee_bps:>7.1f}"

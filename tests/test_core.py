@@ -993,6 +993,12 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertEqual(calibration_bins[0].trades, 2)
         self.assertAlmostEqual(calibration_bins[0].mean_implied_probability, 0.65)
         self.assertAlmostEqual(calibration_bins[0].realized_hit_rate, 0.5)
+        self.assertAlmostEqual(
+            calibration_bins[0].realized_hit_rate_ci_low, 0.09453120573423068
+        )
+        self.assertAlmostEqual(
+            calibration_bins[0].realized_hit_rate_ci_high, 0.9054687942657693
+        )
         self.assertAlmostEqual(calibration_bins[0].calibration_gap, -0.15)
         self.assertAlmostEqual(
             calibration_bins[0].share_weighted_slippage_bps,
@@ -1068,6 +1074,9 @@ class StatisticalReportTests(unittest.TestCase):
             self.assertIn("Realized hit rate", chart_text)
             self.assertIn('data-bin-index="6"', chart_text)
             self.assertIn('data-trades="2"', chart_text)
+            self.assertIn('data-hit-ci-low="0.0945312057342"', chart_text)
+            self.assertIn('data-hit-ci-high="0.905468794266"', chart_text)
+            self.assertIn("Wilson 95% interval", chart_text)
             self.assertIn("Brier", chart_text)
             self.assertNotIn("slug=", chart_text)
 
@@ -1159,6 +1168,7 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertIn("both fixed directions must be reported together", report)
         self.assertIn("paired market-by-market", report)
         self.assertIn("reliability_bins", report)
+        self.assertIn("hit_95%_ci", report)
         self.assertIn("[0.50,0.60)", report)
         self.assertIn("empty bins are omitted", report)
         self.assertIn("market-weighted mean execution price", report)
@@ -1211,7 +1221,7 @@ class StatisticalReportTests(unittest.TestCase):
             database.write_bytes(b"calibration research snapshot")
             database_digest = hashlib.sha256(database.read_bytes()).hexdigest()
             export_kwargs = {
-                "software_version": "0.93.0",
+                "software_version": "0.94.0",
                 "code_revision": "a" * 40,
                 "database_digest": database_digest,
                 "requested_cutoffs": [60, 10, 60],
@@ -1256,6 +1266,36 @@ class StatisticalReportTests(unittest.TestCase):
             self.assertEqual(empty_rows, 0)
             self.assertFalse(empty_database_verified)
 
+            legacy_csv = Path(directory) / "legacy.csv"
+            legacy_fields = [
+                field
+                for field in exported[0]
+                if field
+                not in {"realized_hit_rate_ci_low", "realized_hit_rate_ci_high"}
+            ]
+            legacy_rows = []
+            for exported_row in exported:
+                legacy_row = {
+                    field: exported_row[field] for field in legacy_fields
+                }
+                legacy_row["schema_version"] = "1"
+                legacy_rows.append(legacy_row)
+            with legacy_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=legacy_fields)
+                writer.writeheader()
+                writer.writerows(legacy_rows)
+            legacy_manifest = manifest | {
+                "artifact": manifest["artifact"]
+                | {"sha256": hashlib.sha256(legacy_csv.read_bytes()).hexdigest()}
+            }
+            legacy_csv.with_suffix(
+                legacy_csv.suffix + ".manifest.json"
+            ).write_text(
+                json.dumps(legacy_manifest, sort_keys=True), encoding="utf-8"
+            )
+            legacy_count, _ = verify_calibration_export(legacy_csv)
+            self.assertEqual(legacy_count, 2)
+
             wrong_database = Path(directory) / "wrong.db"
             wrong_database.write_bytes(b"different snapshot")
             with self.assertRaisesRegex(ValueError, "database_sha256 mismatch"):
@@ -1283,8 +1323,8 @@ class StatisticalReportTests(unittest.TestCase):
                 verify_calibration_export(wrong_count_csv)
 
         self.assertEqual(len(exported), 2)
-        self.assertEqual(exported[0]["schema_version"], "1")
-        self.assertEqual(exported[0]["software_version"], "0.93.0")
+        self.assertEqual(exported[0]["schema_version"], "2")
+        self.assertEqual(exported[0]["software_version"], "0.94.0")
         self.assertEqual(exported[0]["code_revision"], "a" * 40)
         self.assertEqual(exported[0]["database_sha256"], database_digest)
         self.assertEqual(exported[0]["requested_cutoffs"], "[10,60]")
@@ -1301,7 +1341,7 @@ class StatisticalReportTests(unittest.TestCase):
                 "sha256": first_digest,
             },
         )
-        self.assertEqual(manifest["software_version"], "0.93.0")
+        self.assertEqual(manifest["software_version"], "0.94.0")
         self.assertEqual(manifest["code_revision"], "a" * 40)
         self.assertEqual(manifest["database_sha256"], database_digest)
         self.assertEqual(
@@ -1315,6 +1355,8 @@ class StatisticalReportTests(unittest.TestCase):
             },
         )
         self.assertEqual([int(row["bin_index"]) for row in exported], [2, 6])
+        self.assertIn("realized_hit_rate_ci_low", exported[0])
+        self.assertIn("realized_hit_rate_ci_high", exported[0])
         self.assertEqual(exported[0]["trades"], "1")
         self.assertIn("share_weighted_slippage_bps", exported[0])
         self.assertIn("cost_weighted_fee_bps", exported[0])
