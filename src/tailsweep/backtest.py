@@ -455,19 +455,32 @@ def _opening_reference(db: sqlite3.Connection, start_ms: int, official: int) -> 
 def _timeline_coverage(
     timestamps: list[int],
 ) -> tuple[int | None, int | None, int, int, int, int, float | None]:
-    """Measure observed five-minute slots between the first and last timestamp."""
+    """Measure five-minute slots using the dominant observed timestamp phase."""
     observed = sorted(set(timestamps))
     if not observed:
         return None, None, 0, 0, 0, 0, None
-    timeline_start = observed[0]
-    timeline_end = observed[-1]
+
+    phase_counts: dict[int, int] = {}
+    phase_first_seen: dict[int, int] = {}
+    for index, timestamp in enumerate(observed):
+        phase = timestamp % MARKET_INTERVAL_SECONDS
+        phase_counts[phase] = phase_counts.get(phase, 0) + 1
+        phase_first_seen.setdefault(phase, index)
+    dominant_phase = max(
+        phase_counts,
+        key=lambda phase: (phase_counts[phase], -phase_first_seen[phase]),
+    )
+    on_grid = [
+        timestamp
+        for timestamp in observed
+        if timestamp % MARKET_INTERVAL_SECONDS == dominant_phase
+    ]
+    timeline_start = on_grid[0]
+    timeline_end = on_grid[-1]
     expected_slots = (
         (timeline_end - timeline_start) // MARKET_INTERVAL_SECONDS + 1
     )
-    on_grid_slots = sum(
-        (timestamp - timeline_start) % MARKET_INTERVAL_SECONDS == 0
-        for timestamp in observed
-    )
+    on_grid_slots = len(on_grid)
     missing_slots = expected_slots - on_grid_slots
     irregular_slots = len(observed) - on_grid_slots
     return (

@@ -1646,6 +1646,29 @@ class WalkForwardTests(unittest.TestCase):
         self.assertIn("timeline=4/5 covered (80.0%)", report)
         self.assertIn("missing_slots=1, irregular_slots=1", report)
 
+    def test_timeline_grid_ignores_an_irregular_first_timestamp(self) -> None:
+        results: list[Result] = []
+        for start_ts in (1_050, 1_300, 1_600, 1_900):
+            results.append(self._result(start_ts, 60, 1))
+
+        run = run_walk_forward(
+            results,
+            [60],
+            train_size=2,
+            test_size=1,
+            bootstrap_samples=100,
+            seed=42,
+        )
+
+        coverage = run.coverage[0]
+        self.assertEqual(coverage.timeline_start_ts, 1_300)
+        self.assertEqual(coverage.timeline_end_ts, 1_900)
+        self.assertEqual(coverage.observed_time_slots, 4)
+        self.assertEqual(coverage.expected_time_slots, 3)
+        self.assertEqual(coverage.missing_time_slots, 0)
+        self.assertEqual(coverage.irregular_time_slots, 1)
+        self.assertEqual(coverage.timeline_coverage_rate, 1.0)
+
     def test_benchmark_can_be_outside_adaptive_candidates(self) -> None:
         results: list[Result] = []
         for index in range(6):
