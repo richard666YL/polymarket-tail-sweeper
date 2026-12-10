@@ -31,6 +31,7 @@ from .export import (
     database_sha256,
     detect_code_revision,
     stake_sweep_fingerprint,
+    verify_calibration_export,
     verify_stake_sweep_csv,
     verify_walk_forward_manifest,
     write_calibration_chart,
@@ -160,6 +161,14 @@ def _parser() -> argparse.ArgumentParser:
     verify_stake.add_argument(
         "--database", help="optional SQLite snapshot to compare by SHA-256"
     )
+    verify_calibration = sub.add_parser(
+        "verify-calibration-export",
+        help="verify a calibration CSV and its integrity manifest",
+    )
+    verify_calibration.add_argument("csv", help="calibration CSV path")
+    verify_calibration.add_argument(
+        "--database", help="optional SQLite snapshot to compare by SHA-256"
+    )
     return parser
 
 
@@ -171,6 +180,20 @@ async def _discover() -> None:
 
 def main() -> None:
     args = _parser().parse_args()
+    if args.command == "verify-calibration-export":
+        try:
+            rows, database_verified = verify_calibration_export(
+                Path(args.csv),
+                database_path=Path(args.database) if args.database else None,
+            )
+        except (TypeError, ValueError) as exc:
+            raise SystemExit(f"verification_failed: {exc}") from exc
+        database_status = "verified" if database_verified else "not_checked"
+        print(
+            f"calibration_export_ok rows={rows} artifact=verified "
+            f"database={database_status}"
+        )
+        return
     if args.command == "verify-stake-export":
         try:
             fingerprint, database_verified = verify_stake_sweep_csv(

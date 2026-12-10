@@ -36,6 +36,7 @@ from tailsweep.export import (
     database_sha256,
     detect_code_revision,
     stake_sweep_fingerprint,
+    verify_calibration_export,
     verify_stake_sweep_csv,
     verify_walk_forward_manifest,
     write_calibration_chart,
@@ -1206,10 +1207,13 @@ class StatisticalReportTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             first = Path(directory) / "calibration.csv"
             repeated = Path(directory) / "calibration_repeated.csv"
+            database = Path(directory) / "research.db"
+            database.write_bytes(b"calibration research snapshot")
+            database_digest = hashlib.sha256(database.read_bytes()).hexdigest()
             export_kwargs = {
-                "software_version": "0.92.0",
+                "software_version": "0.93.0",
                 "code_revision": "a" * 40,
-                "database_digest": "b" * 64,
+                "database_digest": database_digest,
                 "requested_cutoffs": [60, 10, 60],
                 "stake": 25.0,
                 "execution_latency_ms": 250,
@@ -1243,11 +1247,46 @@ class StatisticalReportTests(unittest.TestCase):
             )
             empty_digest = hashlib.sha256(empty.read_bytes()).hexdigest()
 
+            verified_rows, database_verified = verify_calibration_export(
+                first, database_path=database
+            )
+            self.assertEqual(verified_rows, 2)
+            self.assertTrue(database_verified)
+            empty_rows, empty_database_verified = verify_calibration_export(empty)
+            self.assertEqual(empty_rows, 0)
+            self.assertFalse(empty_database_verified)
+
+            wrong_database = Path(directory) / "wrong.db"
+            wrong_database.write_bytes(b"different snapshot")
+            with self.assertRaisesRegex(ValueError, "database_sha256 mismatch"):
+                verify_calibration_export(first, database_path=wrong_database)
+
+            tampered_csv = Path(directory) / "tampered.csv"
+            tampered_csv.write_bytes(first.read_bytes() + b"tampered\n")
+            tampered_csv.with_suffix(
+                tampered_csv.suffix + ".manifest.json"
+            ).write_bytes(first_manifest.read_bytes())
+            with self.assertRaisesRegex(ValueError, "CSV SHA-256 mismatch"):
+                verify_calibration_export(tampered_csv)
+
+            wrong_count_csv = Path(directory) / "wrong_count.csv"
+            wrong_count_csv.write_bytes(first.read_bytes())
+            wrong_count_manifest = manifest | {
+                "artifact": manifest["artifact"] | {"rows": 3}
+            }
+            wrong_count_csv.with_suffix(
+                wrong_count_csv.suffix + ".manifest.json"
+            ).write_text(
+                json.dumps(wrong_count_manifest, sort_keys=True), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "row count mismatch"):
+                verify_calibration_export(wrong_count_csv)
+
         self.assertEqual(len(exported), 2)
         self.assertEqual(exported[0]["schema_version"], "1")
-        self.assertEqual(exported[0]["software_version"], "0.92.0")
+        self.assertEqual(exported[0]["software_version"], "0.93.0")
         self.assertEqual(exported[0]["code_revision"], "a" * 40)
-        self.assertEqual(exported[0]["database_sha256"], "b" * 64)
+        self.assertEqual(exported[0]["database_sha256"], database_digest)
         self.assertEqual(exported[0]["requested_cutoffs"], "[10,60]")
         self.assertEqual(exported[0]["stake"], "25")
         self.assertEqual(exported[0]["execution_latency_ms"], "250")
@@ -1262,9 +1301,9 @@ class StatisticalReportTests(unittest.TestCase):
                 "sha256": first_digest,
             },
         )
-        self.assertEqual(manifest["software_version"], "0.92.0")
+        self.assertEqual(manifest["software_version"], "0.93.0")
         self.assertEqual(manifest["code_revision"], "a" * 40)
-        self.assertEqual(manifest["database_sha256"], "b" * 64)
+        self.assertEqual(manifest["database_sha256"], database_digest)
         self.assertEqual(
             manifest["parameters"],
             {

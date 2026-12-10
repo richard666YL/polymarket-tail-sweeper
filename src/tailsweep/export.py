@@ -939,6 +939,143 @@ def write_calibration_csv(
     return path
 
 
+def verify_calibration_export(
+    path: Path, *, database_path: Path | None = None
+) -> tuple[int, bool]:
+    """Verify calibration CSV integrity, provenance, and optional database bytes."""
+    manifest_path = path.with_suffix(path.suffix + ".manifest.json")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read calibration manifest: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise TypeError("calibration manifest root must be a JSON object")
+    required = {
+        "schema_version",
+        "artifact",
+        "software_version",
+        "code_revision",
+        "database_sha256",
+        "parameters",
+    }
+    missing = sorted(required - manifest.keys())
+    if missing:
+        raise ValueError(
+            f"calibration manifest missing required fields: {', '.join(missing)}"
+        )
+    if manifest["schema_version"] != CALIBRATION_MANIFEST_SCHEMA_VERSION:
+        raise ValueError(
+            "unsupported calibration manifest schema_version "
+            f"{manifest['schema_version']}"
+        )
+    artifact = manifest["artifact"]
+    parameters = manifest["parameters"]
+    if not isinstance(artifact, dict) or set(artifact) != {"format", "rows", "sha256"}:
+        raise TypeError("artifact must contain format, rows, and sha256")
+    if artifact["format"] != "calibration_csv":
+        raise ValueError("unsupported calibration artifact format")
+    row_count = artifact["rows"]
+    if not isinstance(row_count, int) or isinstance(row_count, bool) or row_count < 0:
+        raise ValueError("artifact rows must be a non-negative integer")
+    csv_digest = artifact["sha256"]
+    if not isinstance(csv_digest, str) or re.fullmatch(r"[0-9a-f]{64}", csv_digest) is None:
+        raise ValueError("artifact sha256 must be 64 lowercase hexadecimal characters")
+    software_version = manifest["software_version"]
+    code_revision = manifest["code_revision"]
+    database_digest = manifest["database_sha256"]
+    if not isinstance(software_version, str):
+        raise TypeError("software_version must be a string")
+    if code_revision is not None and not isinstance(code_revision, str):
+        raise TypeError("code_revision must be a string or null")
+    if not isinstance(database_digest, str) or re.fullmatch(
+        r"[0-9a-f]{64}", database_digest
+    ) is None:
+        raise ValueError("database_sha256 must be 64 lowercase hexadecimal characters")
+    parameter_fields = {
+        "requested_cutoffs",
+        "stake",
+        "execution_latency_ms",
+        "max_opening_offset_ms",
+        "max_reference_age_ms",
+    }
+    if not isinstance(parameters, dict) or set(parameters) != parameter_fields:
+        raise TypeError("parameters must contain the calibration experiment settings")
+    requested_cutoffs = parameters["requested_cutoffs"]
+    if (
+        not isinstance(requested_cutoffs, list)
+        or not requested_cutoffs
+        or any(
+            not isinstance(value, int) or isinstance(value, bool) or value <= 0
+            for value in requested_cutoffs
+        )
+        or requested_cutoffs != sorted(set(requested_cutoffs))
+    ):
+        raise ValueError("requested_cutoffs must be a canonical positive integer list")
+    stake = parameters["stake"]
+    if (
+        not isinstance(stake, (int, float))
+        or isinstance(stake, bool)
+        or not math.isfinite(float(stake))
+        or stake <= 0
+    ):
+        raise ValueError("stake must be a positive finite number")
+    latency = parameters["execution_latency_ms"]
+    if not isinstance(latency, int) or isinstance(latency, bool) or latency < 0:
+        raise ValueError("execution_latency_ms must be a non-negative integer")
+    for field in ("max_opening_offset_ms", "max_reference_age_ms"):
+        value = parameters[field]
+        if value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or value < 0
+        ):
+            raise ValueError(f"{field} must be a non-negative integer or null")
+    if path.is_symlink():
+        raise ValueError("calibration CSV must not be a symbolic link")
+    try:
+        observed_digest = file_sha256(path)
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if reader.fieldnames != CALIBRATION_FIELDS:
+                raise ValueError("calibration CSV schema mismatch")
+            raw_rows = list(reader)
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise ValueError(f"cannot read calibration CSV: {exc}") from exc
+    if not hmac.compare_digest(csv_digest, observed_digest):
+        raise ValueError("calibration CSV SHA-256 mismatch")
+    if len(raw_rows) != row_count:
+        raise ValueError("calibration CSV row count mismatch")
+    expected_metadata = {
+        "schema_version": str(CALIBRATION_SCHEMA_VERSION),
+        "software_version": software_version,
+        "code_revision": code_revision or "",
+        "database_sha256": database_digest,
+        "requested_cutoffs": json.dumps(
+            requested_cutoffs, separators=(",", ":")
+        ),
+        "stake": format(float(stake), ".17g"),
+        "execution_latency_ms": str(latency),
+        "max_opening_offset_ms": (
+            "" if parameters["max_opening_offset_ms"] is None
+            else str(parameters["max_opening_offset_ms"])
+        ),
+        "max_reference_age_ms": (
+            "" if parameters["max_reference_age_ms"] is None
+            else str(parameters["max_reference_age_ms"])
+        ),
+    }
+    for row_number, raw_row in enumerate(raw_rows, start=2):
+        if any(raw_row[field] != value for field, value in expected_metadata.items()):
+            raise ValueError(f"inconsistent calibration provenance at row {row_number}")
+    database_verified = database_path is not None
+    if database_path is not None:
+        try:
+            observed_database_digest = database_sha256(database_path)
+        except OSError as exc:
+            raise ValueError(f"cannot read database snapshot: {exc}") from exc
+        if not hmac.compare_digest(database_digest, observed_database_digest):
+            raise ValueError("database_sha256 mismatch")
+    return row_count, database_verified
+
+
 def write_stake_sweep_chart(
     rows: list[StakeSweepRow],
     path: Path,

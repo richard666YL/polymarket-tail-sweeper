@@ -111,6 +111,16 @@ CHAINLINK_API_KEY=...
 
 CSV 与 manifest 只含聚合诊断及实验元数据，不写入市场 slug、订单簿、凭据、数据库路径或原始采集数据；重复使用相同代码、参数和数据库会生成相同字节内容，便于审计与外部制图。CSV SHA-256 用于发现导出后的意外修改，数据库摘要只能确认输入字节是否一致；两者都不能证明数据正确或不存在选择偏差。不得把摘要或参数不同的 CSV 当作同一次实验直接拼接。
 
+可在移动、归档或外部制图后核验 CSV 与 sidecar；提供数据库快照时还会核对输入字节：
+
+```bash
+tailsweep verify-calibration-export results/calibration.csv
+tailsweep verify-calibration-export results/calibration.csv \
+  --database data/research-snapshot.db
+```
+
+核验会检查 manifest schema、CSV SHA-256、实际行数、列结构、逐行实验元数据及可选数据库摘要。它能发现缺失或意外修改，但不是数字签名；若攻击者同时替换 CSV、manifest 与数据库，仍需依靠独立保存的 commit SHA 和可信归档识别。
+
 该诊断按市场等权，避免较深盘口因成交份额更大而机械地主导概率准确性；它仍使用实际 ask 成交均价，因此会混合市场概率、买卖价差和跨档滑点。样本还由参考信号选择，并非所有合约的无条件校准样本；代理 TWAP、结算误差、市场重叠和多次查看结果都可能造成偏差。校准 gap 区间不是因果效应、策略 alpha 或未来盈利保证，少于 20 个市场时仍只能探索性描述。
 
 总体校准还可能让所选 Up 与 Down 合约的相反方向偏差互相抵消。`directional_calibration` 因此在每个参考源和 cutoff 内按实际选择的合约方向预先分层，分别报告市场数、平均成交概率、命中率、gap、Brier、log loss 与 `log_skill_50`；gap 和 log loss 都给出圆形移动区块 bootstrap 95% 区间。该分层不改变交易信号或成交模拟，用于检查普通概率偏差或高置信错误是否集中在某一方向。
