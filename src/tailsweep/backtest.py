@@ -76,6 +76,8 @@ class Summary:
     share_weighted_slippage_bps: float
     cost_weighted_fee_bps: float
     all_in_cost_bps: float
+    all_in_cost_ci_low: float
+    all_in_cost_ci_high: float
     fees_paid: float
     fee_free_roi: float
     fee_roi_drag: float
@@ -1651,6 +1653,38 @@ def _bootstrap_fee_roi_drag(
     return _percentile(drags, tail), _percentile(drags, 1 - tail)
 
 
+def _all_in_cost_bps(rows: list[Result]) -> float:
+    """Aggregate slippage and fees against contemporaneous best-ask notional."""
+    nominal_cost = sum(row.average_price * row.shares for row in rows)
+    fees = sum(
+        row.fee_bps / 10_000 * row.average_price * row.shares for row in rows
+    )
+    best_ask_notional = sum(
+        row.average_price / (1 + row.slippage_bps / 10_000) * row.shares
+        for row in rows
+    )
+    return ((nominal_cost + fees) / best_ask_notional - 1) * 10_000
+
+
+def _bootstrap_all_in_cost_bps(
+    rows: list[Result],
+    *,
+    samples: int,
+    confidence: float,
+    block_size: int,
+    seed: str,
+) -> tuple[float, float]:
+    """Moving-block percentile interval for aggregate all-in execution cost."""
+    rng = random.Random(seed)
+    costs: list[float] = []
+    for _ in range(samples):
+        draw = [rows[index] for index in _resample_indices(len(rows), block_size, rng)]
+        costs.append(_all_in_cost_bps(draw))
+    costs.sort()
+    tail = (1 - confidence) / 2
+    return _percentile(costs, tail), _percentile(costs, 1 - tail)
+
+
 def _bootstrap_mean(
     values: list[float],
     *,
@@ -1830,12 +1864,6 @@ def summarize_results(
             row.fee_bps / 10_000 * row.average_price * row.shares
             for row in rows
         )
-        best_ask_notional = sum(
-            row.average_price
-            / (1 + row.slippage_bps / 10_000)
-            * row.shares
-            for row in rows
-        )
         book_waits = sorted(row.book_wait_ms for row in rows)
         reference_ages = sorted(row.reference_age_ms for row in rows)
         opening_offsets = sorted(
@@ -1854,6 +1882,13 @@ def summarize_results(
             confidence=confidence,
             block_size=bootstrap_block_size,
             seed=f"{seed}:fee-drag:{source}:{cutoff}",
+        )
+        all_in_low, all_in_high = _bootstrap_all_in_cost_bps(
+            rows,
+            samples=bootstrap_samples,
+            confidence=confidence,
+            block_size=bootstrap_block_size,
+            seed=f"{seed}:all-in-cost:{source}:{cutoff}",
         )
         calibration_values = [float(row.won) - row.average_price for row in rows]
         brier_values = [
@@ -1950,10 +1985,9 @@ def summarize_results(
                     )
                     / total_cost
                 ),
-                all_in_cost_bps=(
-                    (total_cost + total_fees) / best_ask_notional - 1
-                )
-                * 10_000,
+                all_in_cost_bps=_all_in_cost_bps(rows),
+                all_in_cost_ci_low=all_in_low,
+                all_in_cost_ci_high=all_in_high,
                 fees_paid=total_fees,
                 fee_free_roi=(pnl + total_fees) / total_cost,
                 fee_roi_drag=(pnl + total_fees) / total_cost - pnl / spent,
@@ -2577,8 +2611,9 @@ def format_report(
         (
             "source  cutoff  trades  win_rate  share_hit  break_even  "
             "wait_p50  wait_p95  ref_p50  ref_p95  open_p50  open_post  "
-            "pnl_usdc      roi  slippage_bps  fee_bps  all_in_bps  fee_usdc  "
-            "no_fee_roi  fee_drag       fee_drag_95%_ci       roi_95%_ci"
+            "pnl_usdc      roi  slippage_bps  fee_bps  all_in_bps  "
+            "all_in_95%_ci  fee_usdc  no_fee_roi  fee_drag       "
+            "fee_drag_95%_ci       roi_95%_ci"
         )
     ]
     for row in summaries:
@@ -2597,6 +2632,8 @@ def format_report(
             f"{row.share_weighted_slippage_bps:>12.1f}  "
             f"{row.cost_weighted_fee_bps:>7.1f}  "
             f"{row.all_in_cost_bps:>10.1f}  "
+            f"[{row.all_in_cost_ci_low:>7.1f}, "
+            f"{row.all_in_cost_ci_high:>7.1f}]  "
             f"{row.fees_paid:>8.2f}  {row.fee_free_roi:>10.1%}  "
             f"{row.fee_roi_drag:>8.1%}  "
             f"[{row.fee_roi_drag_ci_low:>7.1%}, "
