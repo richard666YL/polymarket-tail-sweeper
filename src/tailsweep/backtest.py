@@ -75,6 +75,7 @@ class Summary:
     post_start_opening_rate: float
     share_weighted_slippage_bps: float
     cost_weighted_fee_bps: float
+    all_in_cost_bps: float
     fees_paid: float
     fee_free_roi: float
     fee_roi_drag: float
@@ -1829,6 +1830,12 @@ def summarize_results(
             row.fee_bps / 10_000 * row.average_price * row.shares
             for row in rows
         )
+        best_ask_notional = sum(
+            row.average_price
+            / (1 + row.slippage_bps / 10_000)
+            * row.shares
+            for row in rows
+        )
         book_waits = sorted(row.book_wait_ms for row in rows)
         reference_ages = sorted(row.reference_age_ms for row in rows)
         opening_offsets = sorted(
@@ -1943,6 +1950,10 @@ def summarize_results(
                     )
                     / total_cost
                 ),
+                all_in_cost_bps=(
+                    (total_cost + total_fees) / best_ask_notional - 1
+                )
+                * 10_000,
                 fees_paid=total_fees,
                 fee_free_roi=(pnl + total_fees) / total_cost,
                 fee_roi_drag=(pnl + total_fees) / total_cost - pnl / spent,
@@ -2566,7 +2577,7 @@ def format_report(
         (
             "source  cutoff  trades  win_rate  share_hit  break_even  "
             "wait_p50  wait_p95  ref_p50  ref_p95  open_p50  open_post  "
-            "pnl_usdc      roi  slippage_bps  fee_bps  fee_usdc  "
+            "pnl_usdc      roi  slippage_bps  fee_bps  all_in_bps  fee_usdc  "
             "no_fee_roi  fee_drag       fee_drag_95%_ci       roi_95%_ci"
         )
     ]
@@ -2585,6 +2596,7 @@ def format_report(
             f"{row.pnl:>8.2f}  {row.roi:>7.1%}  "
             f"{row.share_weighted_slippage_bps:>12.1f}  "
             f"{row.cost_weighted_fee_bps:>7.1f}  "
+            f"{row.all_in_cost_bps:>10.1f}  "
             f"{row.fees_paid:>8.2f}  {row.fee_free_roi:>10.1%}  "
             f"{row.fee_roi_drag:>8.1%}  "
             f"[{row.fee_roi_drag_ci_low:>7.1%}, "
