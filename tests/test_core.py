@@ -211,6 +211,7 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(official.observed_time_slots, 3)
             self.assertEqual(official.expected_time_slots, 4)
             self.assertEqual(official.missing_time_slots, 1)
+            self.assertEqual(official.longest_missing_run_slots, 1)
             self.assertEqual(official.irregular_time_slots, 0)
             self.assertEqual(official.timeline_coverage_rate, 0.75)
             self.assertEqual(official.eligible, 1)
@@ -306,6 +307,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("mean_stake_use", quality_report)
             self.assertIn("timeline", quality_report)
             self.assertIn("missing_slots", quality_report)
+            self.assertIn("longest_gap", quality_report)
             self.assertIn("irregular_slots", quality_report)
             self.assertIn("3/4=75.0%", quality_report)
             self.assertIn("collection outages", quality_report)
@@ -1493,6 +1495,7 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(run.coverage[0].observed_time_slots, 6)
         self.assertEqual(run.coverage[0].expected_time_slots, 6)
         self.assertEqual(run.coverage[0].missing_time_slots, 0)
+        self.assertEqual(run.coverage[0].longest_missing_run_slots, 0)
         self.assertEqual(run.coverage[0].irregular_time_slots, 0)
         self.assertEqual(run.coverage[0].timeline_coverage_rate, 1.0)
         self.assertEqual(run.coverage[1].common_markets, 0)
@@ -1597,7 +1600,7 @@ class WalkForwardTests(unittest.TestCase):
 
     def test_reports_timeline_gaps_hidden_by_complete_case_rate(self) -> None:
         results: list[Result] = []
-        for index in (0, 1, 3, 4, 5):
+        for index in (0, 1, 4, 5, 7):
             start_ts = 1_000 + index * 300
             results.append(self._result(start_ts, 10, 1))
             results.append(self._result(start_ts, 60, 1))
@@ -1614,13 +1617,14 @@ class WalkForwardTests(unittest.TestCase):
         coverage = run.coverage[0]
         self.assertEqual(coverage.complete_case_rate, 1.0)
         self.assertEqual(coverage.observed_time_slots, 5)
-        self.assertEqual(coverage.expected_time_slots, 6)
-        self.assertEqual(coverage.missing_time_slots, 1)
+        self.assertEqual(coverage.expected_time_slots, 8)
+        self.assertEqual(coverage.missing_time_slots, 3)
+        self.assertEqual(coverage.longest_missing_run_slots, 2)
         self.assertEqual(coverage.irregular_time_slots, 0)
-        self.assertAlmostEqual(coverage.timeline_coverage_rate, 5 / 6)
+        self.assertAlmostEqual(coverage.timeline_coverage_rate, 5 / 8)
         report = format_walk_forward(run)
-        self.assertIn("timeline=5/6 covered (83.3%)", report)
-        self.assertIn("missing_slots=1, irregular_slots=0", report)
+        self.assertIn("timeline=5/8 covered (62.5%)", report)
+        self.assertIn("missing_slots=3, longest_gap=2, irregular_slots=0", report)
 
     def test_reports_timestamps_outside_the_five_minute_grid(self) -> None:
         results: list[Result] = []
@@ -1640,11 +1644,12 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(coverage.observed_time_slots, 5)
         self.assertEqual(coverage.expected_time_slots, 5)
         self.assertEqual(coverage.missing_time_slots, 1)
+        self.assertEqual(coverage.longest_missing_run_slots, 1)
         self.assertEqual(coverage.irregular_time_slots, 1)
         self.assertAlmostEqual(coverage.timeline_coverage_rate, 4 / 5)
         report = format_walk_forward(run)
         self.assertIn("timeline=4/5 covered (80.0%)", report)
-        self.assertIn("missing_slots=1, irregular_slots=1", report)
+        self.assertIn("missing_slots=1, longest_gap=1, irregular_slots=1", report)
 
     def test_timeline_grid_ignores_an_irregular_first_timestamp(self) -> None:
         results: list[Result] = []
@@ -1666,6 +1671,7 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(coverage.observed_time_slots, 4)
         self.assertEqual(coverage.expected_time_slots, 3)
         self.assertEqual(coverage.missing_time_slots, 0)
+        self.assertEqual(coverage.longest_missing_run_slots, 0)
         self.assertEqual(coverage.irregular_time_slots, 1)
         self.assertEqual(coverage.timeline_coverage_rate, 1.0)
 
@@ -2557,7 +2563,7 @@ class WalkForwardTests(unittest.TestCase):
             self.assertEqual(first_influence.read_bytes(), second_influence.read_bytes())
             self.assertEqual(first_loo.read_bytes(), second_loo.read_bytes())
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], 36)
+            self.assertEqual(manifest["schema_version"], 37)
             self.assertEqual(manifest["software_version"], "0.48.0")
             self.assertEqual(manifest["code_revision"], "d" * 40)
             self.assertEqual(manifest["database_sha256"], digest)
@@ -2584,6 +2590,7 @@ class WalkForwardTests(unittest.TestCase):
                     "excluded_incomplete": 0,
                     "expected_time_slots": 6,
                     "irregular_time_slots": 0,
+                    "longest_missing_run_slots": 0,
                     "missing_time_slots": 0,
                     "observed_time_slots": 6,
                     "required_cutoffs": 2,

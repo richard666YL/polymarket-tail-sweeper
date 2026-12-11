@@ -156,7 +156,7 @@ LOO_INFLUENCE_MARKERS = {
     "min": ("#B71C1C", "4 2", 9),
     "max": ("#1B5E20", "1 2", 12),
 }
-MANIFEST_SCHEMA_VERSION = 36
+MANIFEST_SCHEMA_VERSION = 37
 
 
 def file_sha256(path: Path) -> str:
