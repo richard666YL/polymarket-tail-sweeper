@@ -103,7 +103,7 @@ CHAINLINK_API_KEY=...
 
 每个观测分箱同时报告实现命中率的 Wilson 95% 区间，并在 reliability SVG 中画成竖直误差棒。Wilson 区间在少量成功或失败时比普通正态近似更稳定，能直观看出尾部分箱的不确定性；但它仍把分箱内市场视为独立 Bernoulli 观测，不保留五分钟市场的时间相关性，也没有修正信号筛选或多分箱查看。因此它只用于分箱级描述，正式总体推断仍以按时间排序的移动区块 bootstrap 和更多真实市场为主。
 
-同一 reliability 表还按价格分箱报告 `slippage_bps` 与 `fee_bps`：滑点按成交份额加权，费率负担按成交名义成本加权，口径与主收益表一致。该诊断用于区分“某个价格区间看似失准”与“该区间执行成本更高”两种现象；尤其 crypto fee 随 `price × (1-price)` 非线性变化，不能假设所有概率区间承担相同费率。
+同一 reliability 表还按价格分箱报告 `slippage_bps`、`fee_bps` 与 `all_in_bps`：滑点按成交份额加权，费率负担按成交名义成本加权；全成本则以该分箱内最优 ask 名义成本为统一分母，口径与主收益表一致。该诊断用于区分“某个价格区间看似失准”与“该区间执行成本更高”两种现象；尤其 crypto fee 随 `price × (1-price)` 非线性变化，不能假设所有概率区间承担相同费率，也不能直接相加两个分别加权的 bps 指标替代全成本。
 
 分箱执行成本仍来自观察到的静态 asks 与模拟成交，不估计队列、撤单、冲击或隐藏流动性，也不证明成本造成校准偏差。尾部分箱可能样本很少，必须和真实市场数、整体成本及未分箱结果共同解释，不能事后选择成本最低的区间作为新策略。
 
@@ -113,7 +113,7 @@ CHAINLINK_API_KEY=...
 
 `--export-calibration-svg` 把同一批固定分箱画成确定性 reliability diagram：横轴为区间内平均成交概率，纵轴为实现命中率，虚线对角线代表理想校准；点面积随真实市场数增加，tooltip 保留区间、市场数、gap 和 Brier。图只绘制已观察分箱，空数据时明确显示空状态，不生成示例点。连线仅帮助识别分箱顺序，不代表连续拟合函数；点离对角线较远也可能只是小样本波动，因此必须与分箱支持、整体区块区间及原表共同解释。
 
-`--export-calibration-csv` 按 `source_kind → cutoff → bin_index` 确定性排序导出同一固定分箱，包含区间边界、市场数、平均成交概率、实现命中率、gap、Brier、滑点和费率负担。每行同时记录 schema version、软件版本、代码 revision、输入数据库 SHA-256、预设 cutoffs、stake、执行延迟及数据质量过滤参数；不记录本地数据库路径。命令还会生成同名 `.manifest.json` sidecar，独立保存这些参数、导出行数与 CSV SHA-256；即使没有合格分箱，空 CSV 仍有可审计的实验上下文。
+`--export-calibration-csv` 按 `source_kind → cutoff → bin_index` 确定性排序导出同一固定分箱，包含区间边界、市场数、平均成交概率、实现命中率、gap、Brier、滑点、费率负担和统一分母的全成本。每行同时记录 schema version、软件版本、代码 revision、输入数据库 SHA-256、预设 cutoffs、stake、执行延迟及数据质量过滤参数；不记录本地数据库路径。命令还会生成同名 `.manifest.json` sidecar，独立保存这些参数、导出行数与 CSV SHA-256；即使没有合格分箱，空 CSV 仍有可审计的实验上下文。当前 CSV schema 为 v3，验证器继续接受历史 v1/v2 导出。
 
 CSV 与 manifest 只含聚合诊断及实验元数据，不写入市场 slug、订单簿、凭据、数据库路径或原始采集数据；重复使用相同代码、参数和数据库会生成相同字节内容，便于审计与外部制图。CSV SHA-256 用于发现导出后的意外修改，数据库摘要只能确认输入字节是否一致；两者都不能证明数据正确或不存在选择偏差。不得把摘要或参数不同的 CSV 当作同一次实验直接拼接。
 
@@ -125,7 +125,7 @@ tailsweep verify-calibration-export results/calibration.csv \
   --database data/research-snapshot.db
 ```
 
-核验会检查 manifest schema、CSV SHA-256、实际行数、列结构、逐行实验元数据及可选数据库摘要；同时验证概率与 Brier 的合法范围、固定分箱边界、Wilson 区间顺序、`gap = hit rate - mean probability` 恒等式、非负执行成本，以及 `source → cutoff → bin` 的严格排序与唯一性。这样即使外部工具重写了 manifest 摘要，语义损坏的聚合表也不会静默通过。它仍不是数字签名；若攻击者同时构造内部一致的 CSV、manifest 与数据库，仍需依靠独立保存的 commit SHA 和可信归档识别。
+核验会检查 manifest schema、CSV SHA-256、实际行数、列结构、逐行实验元数据及可选数据库摘要；同时验证概率与 Brier 的合法范围、固定分箱边界、Wilson 区间顺序、`gap = hit rate - mean probability` 恒等式、包含 `all_in_bps` 在内的非负执行成本，以及 `source → cutoff → bin` 的严格排序与唯一性。这样即使外部工具重写了 manifest 摘要，语义损坏的聚合表也不会静默通过。它仍不是数字签名；若攻击者同时构造内部一致的 CSV、manifest 与数据库，仍需依靠独立保存的 commit SHA 和可信归档识别。
 
 该诊断按市场等权，避免较深盘口因成交份额更大而机械地主导概率准确性；它仍使用实际 ask 成交均价，因此会混合市场概率、买卖价差和跨档滑点。样本还由参考信号选择，并非所有合约的无条件校准样本；代理 TWAP、结算误差、市场重叠和多次查看结果都可能造成偏差。校准 gap 区间不是因果效应、策略 alpha 或未来盈利保证，少于 20 个市场时仍只能探索性描述。
 

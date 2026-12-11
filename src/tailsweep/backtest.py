@@ -117,6 +117,7 @@ class CalibrationBin:
     brier_score: float
     share_weighted_slippage_bps: float
     cost_weighted_fee_bps: float
+    all_in_cost_bps: float
 
 
 @dataclass(frozen=True)
@@ -2129,6 +2130,7 @@ def summarize_calibration_bins(
                     )
                     / total_cost
                 ),
+                all_in_cost_bps=_all_in_cost_bps(rows),
             )
         )
     return summaries
@@ -2766,7 +2768,7 @@ def format_report(
             (
                 "reliability_bins source  cutoff  probability_bin  trades  "
                 "mean_fill_p  realized_hit  hit_95%_ci  gap_hit_minus_p  brier  "
-                "slippage_bps  fee_bps"
+                "slippage_bps  fee_bps  all_in_bps"
             ),
         ]
     )
@@ -2786,7 +2788,8 @@ def format_report(
             f"{row.calibration_gap:>15.1%}  "
             f"{row.brier_score:>5.3f}  "
             f"{row.share_weighted_slippage_bps:>12.1f}  "
-            f"{row.cost_weighted_fee_bps:>7.1f}"
+            f"{row.cost_weighted_fee_bps:>7.1f}  "
+            f"{row.all_in_cost_bps:>10.1f}"
         )
     if any(row.trades < 10 for row in calibration_bins):
         lines.append(

@@ -1042,6 +1042,13 @@ class StatisticalReportTests(unittest.TestCase):
             (100 * 0.61 * 10 + 300 * 0.69 * 30)
             / (0.61 * 10 + 0.69 * 30),
         )
+        best_ask_notional = 0.61 / 1.001 * 10 + 0.69 / 1.003 * 30
+        nominal_cost = 0.61 * 10 + 0.69 * 30
+        fees = 0.01 * 0.61 * 10 + 0.03 * 0.69 * 30
+        self.assertAlmostEqual(
+            calibration_bins[0].all_in_cost_bps,
+            ((nominal_cost + fees) / best_ask_notional - 1) * 10_000,
+        )
         with self.assertRaises(ValueError):
             summarize_calibration_bins([], bin_count=0)
 
@@ -1111,6 +1118,8 @@ class StatisticalReportTests(unittest.TestCase):
             self.assertIn('data-hit-ci-high="0.905468794266"', chart_text)
             self.assertIn("Wilson 95% interval", chart_text)
             self.assertIn("Brier", chart_text)
+            self.assertIn("all-in cost", chart_text)
+            self.assertIn("data-all-in-bps=", chart_text)
             self.assertNotIn("slug=", chart_text)
 
         wait_summary = summarize_results(
@@ -1306,7 +1315,11 @@ class StatisticalReportTests(unittest.TestCase):
                 field
                 for field in exported[0]
                 if field
-                not in {"realized_hit_rate_ci_low", "realized_hit_rate_ci_high"}
+                not in {
+                    "realized_hit_rate_ci_low",
+                    "realized_hit_rate_ci_high",
+                    "all_in_cost_bps",
+                }
             ]
             legacy_rows = []
             for exported_row in exported:
@@ -1330,6 +1343,37 @@ class StatisticalReportTests(unittest.TestCase):
             )
             legacy_count, _ = verify_calibration_export(legacy_csv)
             self.assertEqual(legacy_count, 2)
+
+            legacy_v2_csv = Path(directory) / "legacy_v2.csv"
+            legacy_v2_fields = [
+                field for field in exported[0] if field != "all_in_cost_bps"
+            ]
+            legacy_v2_rows = []
+            for exported_row in exported:
+                legacy_v2_row = {
+                    field: exported_row[field] for field in legacy_v2_fields
+                }
+                legacy_v2_row["schema_version"] = "2"
+                legacy_v2_rows.append(legacy_v2_row)
+            with legacy_v2_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=legacy_v2_fields)
+                writer.writeheader()
+                writer.writerows(legacy_v2_rows)
+            legacy_v2_manifest = manifest | {
+                "artifact": manifest["artifact"]
+                | {
+                    "sha256": hashlib.sha256(
+                        legacy_v2_csv.read_bytes()
+                    ).hexdigest()
+                }
+            }
+            legacy_v2_csv.with_suffix(
+                legacy_v2_csv.suffix + ".manifest.json"
+            ).write_text(
+                json.dumps(legacy_v2_manifest, sort_keys=True), encoding="utf-8"
+            )
+            legacy_v2_count, _ = verify_calibration_export(legacy_v2_csv)
+            self.assertEqual(legacy_v2_count, 2)
 
             wrong_database = Path(directory) / "wrong.db"
             wrong_database.write_bytes(b"different snapshot")
@@ -1378,8 +1422,33 @@ class StatisticalReportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "calibration_gap is inconsistent"):
                 verify_calibration_export(semantic_csv)
 
+            cost_tamper_csv = Path(directory) / "cost_tamper.csv"
+            cost_tamper_rows = [dict(row) for row in exported]
+            cost_tamper_rows[0]["all_in_cost_bps"] = "-1"
+            with cost_tamper_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(
+                    handle, fieldnames=list(cost_tamper_rows[0])
+                )
+                writer.writeheader()
+                writer.writerows(cost_tamper_rows)
+            cost_tamper_manifest = manifest | {
+                "artifact": manifest["artifact"]
+                | {
+                    "sha256": hashlib.sha256(
+                        cost_tamper_csv.read_bytes()
+                    ).hexdigest()
+                }
+            }
+            cost_tamper_csv.with_suffix(
+                cost_tamper_csv.suffix + ".manifest.json"
+            ).write_text(
+                json.dumps(cost_tamper_manifest, sort_keys=True), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "execution cost"):
+                verify_calibration_export(cost_tamper_csv)
+
         self.assertEqual(len(exported), 2)
-        self.assertEqual(exported[0]["schema_version"], "2")
+        self.assertEqual(exported[0]["schema_version"], "3")
         self.assertEqual(exported[0]["software_version"], "0.95.0")
         self.assertEqual(exported[0]["code_revision"], "a" * 40)
         self.assertEqual(exported[0]["database_sha256"], database_digest)
@@ -1416,11 +1485,13 @@ class StatisticalReportTests(unittest.TestCase):
         self.assertEqual(exported[0]["trades"], "1")
         self.assertIn("share_weighted_slippage_bps", exported[0])
         self.assertIn("cost_weighted_fee_bps", exported[0])
+        self.assertIn("all_in_cost_bps", exported[0])
         self.assertEqual(float(exported[0]["share_weighted_slippage_bps"]), 10.0)
         self.assertAlmostEqual(
             float(exported[1]["cost_weighted_fee_bps"]),
             300.0,
         )
+        self.assertAlmostEqual(float(exported[0]["all_in_cost_bps"]), 110.1)
         self.assertEqual(empty_manifest["artifact"]["rows"], 0)
         self.assertEqual(empty_manifest["artifact"]["sha256"], empty_digest)
         with self.assertRaisesRegex(ValueError, "database_digest"):

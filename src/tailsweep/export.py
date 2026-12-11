@@ -75,12 +75,13 @@ CALIBRATION_V1_FIELDS = [
     "share_weighted_slippage_bps",
     "cost_weighted_fee_bps",
 ]
-CALIBRATION_FIELDS = (
+CALIBRATION_V2_FIELDS = (
     CALIBRATION_V1_FIELDS[:18]
     + ["realized_hit_rate_ci_low", "realized_hit_rate_ci_high"]
     + CALIBRATION_V1_FIELDS[18:]
 )
-CALIBRATION_SCHEMA_VERSION = 2
+CALIBRATION_FIELDS = CALIBRATION_V2_FIELDS + ["all_in_cost_bps"]
+CALIBRATION_SCHEMA_VERSION = 3
 CALIBRATION_MANIFEST_SCHEMA_VERSION = 1
 
 FOLD_FIELDS = [
@@ -834,7 +835,8 @@ def write_calibration_chart(rows: list[CalibrationBin], path: Path) -> Path:
                 f"[{row.realized_hit_rate_ci_low:.1%}, "
                 f"{row.realized_hit_rate_ci_high:.1%}]; "
                 f"gap {row.calibration_gap:.1%}; "
-                f"Brier {row.brier_score:.3f}"
+                f"Brier {row.brier_score:.3f}; "
+                f"all-in cost {row.all_in_cost_bps:.1f} bps"
             )
             lines.extend(
                 [
@@ -845,7 +847,8 @@ def write_calibration_chart(rows: list[CalibrationBin], path: Path) -> Path:
                         f'data-mean-fill-p="{row.mean_implied_probability:.12g}" '
                         f'data-realized-hit="{row.realized_hit_rate:.12g}" '
                         f'data-hit-ci-low="{row.realized_hit_rate_ci_low:.12g}" '
-                        f'data-hit-ci-high="{row.realized_hit_rate_ci_high:.12g}">'
+                        f'data-hit-ci-high="{row.realized_hit_rate_ci_high:.12g}" '
+                        f'data-all-in-bps="{row.all_in_cost_bps:.12g}">'
                     ),
                     f"<title>{escape(tooltip)}</title>",
                     (
@@ -1053,6 +1056,8 @@ def verify_calibration_export(
             reader = csv.DictReader(handle)
             if reader.fieldnames == CALIBRATION_FIELDS:
                 csv_schema_version = CALIBRATION_SCHEMA_VERSION
+            elif reader.fieldnames == CALIBRATION_V2_FIELDS:
+                csv_schema_version = 2
             elif reader.fieldnames == CALIBRATION_V1_FIELDS:
                 csv_schema_version = 1
             else:
@@ -1122,6 +1127,11 @@ def verify_calibration_export(
         fee_bps = _stake_csv_float(
             raw_row["cost_weighted_fee_bps"], "cost_weighted_fee_bps"
         )
+        all_in_bps = (
+            _stake_csv_float(raw_row["all_in_cost_bps"], "all_in_cost_bps")
+            if csv_schema_version >= 3
+            else None
+        )
         if not math.isclose(
             lower_probability, bin_index / bin_count, abs_tol=1e-12
         ) or not math.isclose(
@@ -1136,7 +1146,9 @@ def verify_calibration_export(
             calibration_gap, hit_rate - mean_probability, abs_tol=1e-12
         ):
             raise ValueError(f"calibration_gap is inconsistent at row {row_number}")
-        if slippage_bps < 0 or fee_bps < 0:
+        if slippage_bps < 0 or fee_bps < 0 or (
+            all_in_bps is not None and all_in_bps < 0
+        ):
             raise ValueError(f"execution cost must be non-negative at row {row_number}")
         if csv_schema_version >= 2:
             hit_ci_low = _stake_csv_float(
