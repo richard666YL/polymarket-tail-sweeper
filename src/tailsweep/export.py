@@ -48,12 +48,21 @@ STAKE_SWEEP_V1_FIELDS = [
     "bootstrap_block_size",
     "seed",
 ]
-STAKE_SWEEP_FIELDS = (
+STAKE_SWEEP_V2_FIELDS = (
     STAKE_SWEEP_V1_FIELDS[:20]
     + ["all_in_cost_bps"]
     + STAKE_SWEEP_V1_FIELDS[20:]
 )
-STAKE_SWEEP_SCHEMA_VERSION = 2
+STAKE_SWEEP_FIELDS = (
+    STAKE_SWEEP_V2_FIELDS[:21]
+    + [
+        "all_in_cost_delta_bps",
+        "all_in_cost_delta_ci_low",
+        "all_in_cost_delta_ci_high",
+    ]
+    + STAKE_SWEEP_V2_FIELDS[21:]
+)
+STAKE_SWEEP_SCHEMA_VERSION = 3
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
 
 CALIBRATION_V1_FIELDS = [
@@ -193,7 +202,7 @@ def stake_sweep_fingerprint(
     schema_version: int = STAKE_SWEEP_SCHEMA_VERSION,
 ) -> str:
     """Hash canonical stake-sweep inputs and aggregate results."""
-    if schema_version not in {1, STAKE_SWEEP_SCHEMA_VERSION}:
+    if schema_version not in {1, 2, STAKE_SWEEP_SCHEMA_VERSION}:
         raise ValueError(f"unsupported stake-sweep schema_version {schema_version}")
     ordered_rows = sorted(
         rows, key=lambda item: (item.source_kind, item.cutoff, item.stake)
@@ -201,6 +210,10 @@ def stake_sweep_fingerprint(
     serialized_rows = []
     for row in ordered_rows:
         serialized = asdict(row)
+        if schema_version <= 2:
+            serialized.pop("all_in_cost_delta_bps")
+            serialized.pop("all_in_cost_delta_ci_low")
+            serialized.pop("all_in_cost_delta_ci_high")
         if schema_version == 1:
             serialized.pop("all_in_cost_bps")
         serialized_rows.append(serialized)
@@ -320,6 +333,8 @@ def verify_stake_sweep_csv(
             reader = csv.DictReader(handle)
             if reader.fieldnames == STAKE_SWEEP_FIELDS:
                 csv_schema_version = STAKE_SWEEP_SCHEMA_VERSION
+            elif reader.fieldnames == STAKE_SWEEP_V2_FIELDS:
+                csv_schema_version = 2
             elif reader.fieldnames == STAKE_SWEEP_V1_FIELDS:
                 csv_schema_version = 1
             else:
@@ -412,6 +427,33 @@ def verify_stake_sweep_csv(
                 if csv_schema_version >= 2
                 else None
             ),
+            all_in_cost_delta_bps=(
+                _stake_csv_float(
+                    raw["all_in_cost_delta_bps"],
+                    "all_in_cost_delta_bps",
+                    optional=True,
+                )
+                if csv_schema_version >= 3
+                else None
+            ),
+            all_in_cost_delta_ci_low=(
+                _stake_csv_float(
+                    raw["all_in_cost_delta_ci_low"],
+                    "all_in_cost_delta_ci_low",
+                    optional=True,
+                )
+                if csv_schema_version >= 3
+                else None
+            ),
+            all_in_cost_delta_ci_high=(
+                _stake_csv_float(
+                    raw["all_in_cost_delta_ci_high"],
+                    "all_in_cost_delta_ci_high",
+                    optional=True,
+                )
+                if csv_schema_version >= 3
+                else None
+            ),
             pnl=_stake_csv_float(raw["pnl"], "pnl"),
             roi=_stake_csv_float(raw["roi"], "roi", optional=True),
             baseline_stake=_stake_csv_float(raw["baseline_stake"], "baseline_stake"),
@@ -472,6 +514,21 @@ def verify_stake_sweep_csv(
         )
     ):
         raise ValueError("stake-sweep execution costs must be non-negative")
+    for row in parsed_rows:
+        delta_interval = (
+            row.all_in_cost_delta_bps,
+            row.all_in_cost_delta_ci_low,
+            row.all_in_cost_delta_ci_high,
+        )
+        if any(value is not None for value in delta_interval) and (
+            any(value is None for value in delta_interval)
+            or not (
+                row.all_in_cost_delta_ci_low
+                <= row.all_in_cost_delta_bps
+                <= row.all_in_cost_delta_ci_high
+            )
+        ):
+            raise ValueError("invalid stake-sweep all-in cost delta interval")
     if not hmac.compare_digest(fingerprint, calculated):
         raise ValueError("analysis_fingerprint mismatch")
 
@@ -1434,12 +1491,42 @@ def write_stake_sweep_chart(
                 if row.all_in_cost_bps is None
                 else f"{row.all_in_cost_bps:.12g}"
             )
+            all_in_delta = (
+                "n/a"
+                if row.all_in_cost_delta_bps is None
+                else f"{row.all_in_cost_delta_bps:.1f} bps"
+            )
+            all_in_delta_ci = (
+                "n/a"
+                if row.all_in_cost_delta_ci_low is None
+                or row.all_in_cost_delta_ci_high is None
+                else (
+                    f"[{row.all_in_cost_delta_ci_low:.1f}, "
+                    f"{row.all_in_cost_delta_ci_high:.1f}] bps"
+                )
+            )
+            all_in_delta_attribute = (
+                "n/a"
+                if row.all_in_cost_delta_bps is None
+                else f"{row.all_in_cost_delta_bps:.12g}"
+            )
+            all_in_delta_low_attribute = (
+                "n/a"
+                if row.all_in_cost_delta_ci_low is None
+                else f"{row.all_in_cost_delta_ci_low:.12g}"
+            )
+            all_in_delta_high_attribute = (
+                "n/a"
+                if row.all_in_cost_delta_ci_high is None
+                else f"{row.all_in_cost_delta_ci_high:.12g}"
+            )
             tooltip = (
                 f"{source_kind} cutoff {cutoff}s; stake {row.stake:g} USDC; "
                 f"ROI delta {row.roi_delta * 10_000:.1f} bps; 95% CI "
                 f"[{low * 10_000:.1f}, {high * 10_000:.1f}] bps; common markets "
                 f"{row.common_markets}; full fill {full_fill}; stake use {utilization}; "
-                f"all-in cost {all_in}; p_degrade {degradation}"
+                f"all-in cost {all_in}; all-in cost delta {all_in_delta}; "
+                f"all-in delta 95% CI {all_in_delta_ci}; p_degrade {degradation}"
             )
             lines.extend(
                 [
@@ -1448,7 +1535,10 @@ def write_stake_sweep_chart(
                         f'data-cutoff="{cutoff}" data-stake="{row.stake:.12g}" '
                         f'data-roi-delta="{row.roi_delta:.12g}" '
                         f'data-common-markets="{row.common_markets}" '
-                        f'data-all-in-bps="{all_in_attribute}">'
+                        f'data-all-in-bps="{all_in_attribute}" '
+                        f'data-all-in-delta-bps="{all_in_delta_attribute}" '
+                        f'data-all-in-delta-ci-low="{all_in_delta_low_attribute}" '
+                        f'data-all-in-delta-ci-high="{all_in_delta_high_attribute}">'
                     ),
                     f"<title>{escape(tooltip)}</title>",
                     (

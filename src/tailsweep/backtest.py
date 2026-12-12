@@ -257,6 +257,9 @@ class StakeSweepRow:
     share_weighted_slippage_bps: float | None
     cost_weighted_fee_bps: float | None
     all_in_cost_bps: float | None
+    all_in_cost_delta_bps: float | None
+    all_in_cost_delta_ci_low: float | None
+    all_in_cost_delta_ci_high: float | None
     pnl: float
     roi: float | None
     baseline_stake: float
@@ -891,6 +894,25 @@ def run_stake_sweep(
                     for result in common_results
                 )
                 roi = pnl / spent if spent else None
+                if common_results:
+                    all_in_cost = _all_in_cost_bps(common_results)
+                    baseline_all_in_cost = _all_in_cost_bps(baseline_results)
+                    all_in_cost_delta = all_in_cost - baseline_all_in_cost
+                    all_in_delta_low, all_in_delta_high = (
+                        _paired_bootstrap_all_in_cost_delta(
+                            common_results,
+                            baseline_results,
+                            samples=bootstrap_samples,
+                            block_size=bootstrap_block_size,
+                            seed=(
+                                f"{seed}:{source}:{cutoff}:{stake}:"
+                                "stake-all-in-delta"
+                            ),
+                        )
+                    )
+                else:
+                    all_in_cost = all_in_cost_delta = None
+                    all_in_delta_low = all_in_delta_high = None
                 if roi is None or baseline_roi is None:
                     roi_delta = ci_low = ci_high = degradation_probability = None
                 else:
@@ -954,11 +976,10 @@ def run_stake_sweep(
                             if total_cost
                             else None
                         ),
-                        all_in_cost_bps=(
-                            _all_in_cost_bps(common_results)
-                            if common_results
-                            else None
-                        ),
+                        all_in_cost_bps=all_in_cost,
+                        all_in_cost_delta_bps=all_in_cost_delta,
+                        all_in_cost_delta_ci_low=all_in_delta_low,
+                        all_in_cost_delta_ci_high=all_in_delta_high,
                         pnl=pnl,
                         roi=roi,
                         baseline_stake=baseline_stake,
@@ -1798,6 +1819,30 @@ def _paired_bootstrap_roi_delta(
         _percentile(deltas, 0.975),
         exceedance_rate,
     )
+
+
+def _paired_bootstrap_all_in_cost_delta(
+    current: list[Result],
+    baseline: list[Result],
+    *,
+    samples: int,
+    block_size: int,
+    seed: str,
+) -> tuple[float, float]:
+    """Paired moving-block interval for all-in cost minus baseline cost."""
+    if len(current) != len(baseline) or not current:
+        raise ValueError("paired bootstrap requires equal non-empty samples")
+    rng = random.Random(seed)
+    deltas: list[float] = []
+    for _ in range(samples):
+        indices = _resample_indices(len(current), block_size, rng)
+        current_draw = [current[index] for index in indices]
+        baseline_draw = [baseline[index] for index in indices]
+        deltas.append(
+            _all_in_cost_bps(current_draw) - _all_in_cost_bps(baseline_draw)
+        )
+    deltas.sort()
+    return _percentile(deltas, 0.025), _percentile(deltas, 0.975)
 
 
 def _paired_bootstrap_best_fixed_delta(
@@ -3024,8 +3069,9 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
     lines = [
         (
             "source  cutoff  stake  eligible  common  retained  full_fill  "
-            "stake_use  slippage_bps  fee_bps  all_in_bps  common_pnl  common_roi  "
-            "delta_vs_base          delta_95%_ci  p_degrade"
+            "stake_use  slippage_bps  fee_bps  all_in_bps  all_in_delta  "
+            "all_in_delta_95%_ci  common_pnl  common_roi  delta_vs_base  "
+            "delta_95%_ci  p_degrade"
         )
     ]
     for row in rows:
@@ -3059,6 +3105,18 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
             if row.all_in_cost_bps is not None
             else f"{'n/a':>10}"
         )
+        all_in_delta = (
+            f"{row.all_in_cost_delta_bps:>12.1f}"
+            if row.all_in_cost_delta_bps is not None
+            else f"{'n/a':>12}"
+        )
+        all_in_delta_ci = (
+            f"[{row.all_in_cost_delta_ci_low:>7.1f}, "
+            f"{row.all_in_cost_delta_ci_high:>7.1f}]"
+            if row.all_in_cost_delta_ci_low is not None
+            and row.all_in_cost_delta_ci_high is not None
+            else "[    n/a,     n/a]"
+        )
         roi = f"{row.roi:>10.1%}" if row.roi is not None else f"{'n/a':>10}"
         delta = (
             f"{row.roi_delta:>13.1%}"
@@ -3080,7 +3138,8 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.stake:>6.2f}  "
             f"{row.eligible_at_stake:>8}  {row.common_markets:>6}  {retained}  "
             f"{full_fill}  {stake_use}  {slippage}  {fee}  {all_in}  "
-            f"{row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}  "
+            f"{all_in_delta}  {all_in_delta_ci}  {row.pnl:>10.2f}  {roi}  "
+            f"{delta}  {delta_ci}  "
             f"{degradation_probability}"
         )
     lines.append(
@@ -3091,7 +3150,8 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
         "Execution diagnostics: full_fill is the share exhausting the all-in stake; "
         "stake_use includes fees, slippage is share-weighted, and fee_bps is "
         "fill-cost-weighted; all_in_bps combines slippage and fees against best-ask "
-        "notional on the same common markets."
+        "notional on the same common markets. all_in_delta is the paired difference "
+        "from the baseline stake with a moving-block 95% interval."
     )
     if any(0 < row.common_markets < 20 for row in rows):
         lines.append(
