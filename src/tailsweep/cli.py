@@ -103,6 +103,9 @@ def _parser() -> argparse.ArgumentParser:
     stake_sweep.add_argument(
         "--min-roi-degradation-bps", type=float, default=0.0
     )
+    stake_sweep.add_argument(
+        "--min-all-in-cost-increase-bps", type=float, default=0.0
+    )
     stake_sweep.add_argument("--max-opening-offset-ms", type=int)
     stake_sweep.add_argument("--max-reference-age-ms", type=int)
     stake_sweep.add_argument(
@@ -373,6 +376,13 @@ def main() -> None:
             raise SystemExit(
                 "--min-roi-degradation-bps must be finite and non-negative"
             )
+        if (
+            not math.isfinite(args.min_all_in_cost_increase_bps)
+            or args.min_all_in_cost_increase_bps < 0
+        ):
+            raise SystemExit(
+                "--min-all-in-cost-increase-bps must be finite and non-negative"
+            )
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
         rows = run_stake_sweep(
@@ -386,6 +396,9 @@ def main() -> None:
             bootstrap_block_size=args.bootstrap_block_size,
             seed=args.seed,
             minimum_roi_degradation=(args.min_roi_degradation_bps / 10_000),
+            minimum_all_in_cost_increase_bps=(
+                args.min_all_in_cost_increase_bps
+            ),
         )
         print(format_stake_sweep(rows))
         if args.export_csv or args.export_svg:

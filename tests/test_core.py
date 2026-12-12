@@ -475,6 +475,7 @@ class BacktestTests(unittest.TestCase):
                 bootstrap_samples=100,
                 seed=42,
                 minimum_roi_degradation=0.005,
+                minimum_all_in_cost_increase_bps=10.0,
             )
             official_stakes = [
                 row for row in stake_sweep if row.source_kind == "official"
@@ -503,6 +504,11 @@ class BacktestTests(unittest.TestCase):
                 self.assertAlmostEqual(
                     row.all_in_cost_delta_ci_high, row.all_in_cost_delta_bps
                 )
+                self.assertEqual(row.minimum_all_in_cost_increase_bps, 10.0)
+                self.assertEqual(
+                    row.all_in_cost_increase_probability,
+                    float(row.all_in_cost_delta_bps > 10.0),
+                )
             self.assertEqual(official_stakes[0].roi_delta, 0.0)
             self.assertEqual(official_stakes[0].degradation_probability, 0.0)
             self.assertLess(official_stakes[1].roi_delta, 0.0)
@@ -521,6 +527,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("all_in_bps", stake_report)
             self.assertIn("all_in_delta", stake_report)
             self.assertIn("all_in_delta_95%_ci", stake_report)
+            self.assertIn("p_cost_up", stake_report)
             self.assertIn("Common support", stake_report)
             self.assertIn("Exploratory warning", stake_report)
             self.assertIn("delta_95%_ci", stake_report)
@@ -528,6 +535,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("samples=[100]", stake_report)
             self.assertIn("p_degrade", stake_report)
             self.assertIn("degradation_hurdle_bps=[50.0]", stake_report)
+            self.assertIn("all_in_increase_hurdle_bps=[10.0]", stake_report)
 
             stake_csv = Path(directory) / "stake_sweep.csv"
             repeated_csv = Path(directory) / "stake_sweep_repeated.csv"
@@ -567,11 +575,13 @@ class BacktestTests(unittest.TestCase):
             with stake_csv.open(encoding="utf-8", newline="") as handle:
                 exported_rows = list(csv.DictReader(handle))
             self.assertEqual(len(exported_rows), len(stake_sweep))
-            self.assertEqual(exported_rows[0]["schema_version"], "3")
+            self.assertEqual(exported_rows[0]["schema_version"], "4")
             self.assertIn("all_in_cost_bps", exported_rows[0])
             self.assertIn("all_in_cost_delta_bps", exported_rows[0])
             self.assertIn("all_in_cost_delta_ci_low", exported_rows[0])
             self.assertIn("all_in_cost_delta_ci_high", exported_rows[0])
+            self.assertIn("minimum_all_in_cost_increase_bps", exported_rows[0])
+            self.assertIn("all_in_cost_increase_probability", exported_rows[0])
             self.assertTrue(
                 all(
                     row["analysis_fingerprint"] == fingerprint
@@ -600,8 +610,11 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("p_degrade", chart_text)
             self.assertIn("all-in cost", chart_text)
             self.assertIn("all-in cost delta", chart_text)
+            self.assertIn("p_cost_up", chart_text)
             self.assertIn("data-all-in-bps=", chart_text)
             self.assertIn("data-all-in-delta-bps=", chart_text)
+            self.assertIn("data-all-in-increase-hurdle-bps=", chart_text)
+            self.assertIn("data-all-in-increase-probability=", chart_text)
             self.assertNotIn("btc-updown-5m-1000", chart_text)
 
             verified_fingerprint, database_verified = verify_stake_sweep_csv(
@@ -610,14 +623,40 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(verified_fingerprint, fingerprint)
             self.assertTrue(database_verified)
 
-            v2_csv = Path(directory) / "stake_sweep_v2.csv"
+            v4_only_fields = {
+                "minimum_all_in_cost_increase_bps",
+                "all_in_cost_increase_probability",
+            }
             v3_only_fields = {
                 "all_in_cost_delta_bps",
                 "all_in_cost_delta_ci_low",
                 "all_in_cost_delta_ci_high",
             }
+            v3_csv = Path(directory) / "stake_sweep_v3.csv"
+            v3_fields = [
+                field for field in exported_rows[0] if field not in v4_only_fields
+            ]
+            v3_fingerprint = stake_sweep_fingerprint(
+                stake_sweep, **export_kwargs, schema_version=3
+            )
+            v3_rows = []
+            for exported_row in exported_rows:
+                v3_row = {field: exported_row[field] for field in v3_fields}
+                v3_row["schema_version"] = "3"
+                v3_row["analysis_fingerprint"] = v3_fingerprint
+                v3_rows.append(v3_row)
+            with v3_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=v3_fields)
+                writer.writeheader()
+                writer.writerows(v3_rows)
+            verified_v3_fingerprint, _ = verify_stake_sweep_csv(v3_csv)
+            self.assertEqual(verified_v3_fingerprint, v3_fingerprint)
+
+            v2_csv = Path(directory) / "stake_sweep_v2.csv"
             v2_fields = [
-                field for field in exported_rows[0] if field not in v3_only_fields
+                field
+                for field in exported_rows[0]
+                if field not in v3_only_fields and field not in v4_only_fields
             ]
             v2_fingerprint = stake_sweep_fingerprint(
                 stake_sweep, **export_kwargs, schema_version=2
@@ -639,7 +678,9 @@ class BacktestTests(unittest.TestCase):
             legacy_fields = [
                 field
                 for field in exported_rows[0]
-                if field != "all_in_cost_bps" and field not in v3_only_fields
+                if field != "all_in_cost_bps"
+                and field not in v3_only_fields
+                and field not in v4_only_fields
             ]
             legacy_fingerprint = stake_sweep_fingerprint(
                 stake_sweep, **export_kwargs, schema_version=1
@@ -782,6 +823,13 @@ class BacktestTests(unittest.TestCase):
                 [60],
                 [25],
                 minimum_roi_degradation=-0.01,
+            )
+        with self.assertRaises(ValueError):
+            run_stake_sweep(
+                Path("unused.db"),
+                [60],
+                [25],
+                minimum_all_in_cost_increase_bps=-1,
             )
 
     def test_rejects_invalid_latency_bootstrap_configuration(self) -> None:

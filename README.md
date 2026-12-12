@@ -378,15 +378,16 @@ tailsweep stake-sweep --cutoffs 60,30,10 --stakes 5,25,100 \
   --latency-ms 250 --max-reference-age-ms 1000 \
   --bootstrap-samples 10000 --bootstrap-block-size 12 --seed 1729 \
   --min-roi-degradation-bps 50 \
+  --min-all-in-cost-increase-bps 25 \
   --export-csv results/stake_sweep.csv \
   --export-svg results/stake_sweep.svg
 ```
 
-报告并列给出各 stake 的原始 eligible 数、共同样本数与保留率，以及共同样本上的完全成交率、平均资金使用率、份额加权滑点、成交成本加权 fee bps、统一最优 ask 分母的 `all_in_bps`、相对基准 stake 的 `all_in_delta`、PnL 和 ROI。最小的预设 stake 是固定基准；每个 stake 的全成本差值和 ROI 差值都使用同一批按时间排序的市场做配对圆形移动区块 bootstrap，并分别报告 95% percentile 区间。`p_degrade` 是 bootstrap 重采样中“基准 ROI 减去当前 stake ROI”超过预设 `--min-roi-degradation-bps` 的比例。较大 stake 的完全成交率或资金使用率下降，表示观察到的静态 asks 无法承载目标规模；全成本增量及其区间则直接量化吃入更差价位与 taker fee 共同负担相对基准的变化。
+报告并列给出各 stake 的原始 eligible 数、共同样本数与保留率，以及共同样本上的完全成交率、平均资金使用率、份额加权滑点、成交成本加权 fee bps、统一最优 ask 分母的 `all_in_bps`、相对基准 stake 的 `all_in_delta`、PnL 和 ROI。最小的预设 stake 是固定基准；每个 stake 的全成本差值和 ROI 差值都使用同一批按时间排序的市场做配对圆形移动区块 bootstrap，并分别报告 95% percentile 区间。`p_cost_up` 是全成本增量严格超过预设 `--min-all-in-cost-increase-bps` 的重采样比例；`p_degrade` 是“基准 ROI 减去当前 stake ROI”严格超过预设 `--min-roi-degradation-bps` 的比例。两个门槛必须在查看结果前声明，比例均为描述性 bootstrap 支持度，不是后验概率或传统 p 值。较大 stake 的完全成交率或资金使用率下降，表示观察到的静态 asks 无法承载目标规模；全成本增量、区间和门槛支持度则直接量化吃入更差价位与 taker fee 共同负担相对基准的变化。
 
-该实验仍是 paper-trading 静态快照模拟，不估计排队、撤单、隐藏流动性、订单冲击或真实成交概率。stake 集合、经济门槛、区块长度和随机种子必须在查看结果前声明；共同样本少于 20 个市场时只作探索性描述。区间只刻画已观察共同市场的抽样不确定性，不修正市场选择偏差或 stake 集合的数据窥探；当区块长度不小于共同市场数时会明确警告区间退化。`p_degrade` 是描述性 bootstrap 支持比例，不是后验概率、因果概率或传统 p 值。
+该实验仍是 paper-trading 静态快照模拟，不估计排队、撤单、隐藏流动性、订单冲击或真实成交概率。stake 集合、经济门槛、区块长度和随机种子必须在查看结果前声明；共同样本少于 20 个市场时只作探索性描述。区间和门槛支持度只刻画已观察共同市场在指定重采样设计下的变化，不修正市场选择偏差、stake 集合的数据窥探或多门槛尝试；当区块长度不小于共同市场数时会明确警告区间退化。
 
-`--export-csv` 写出确定性聚合表；每行重复保存 schema 版本、64 位 `analysis_fingerprint`、软件版本、代码 revision、数据库 SHA-256、完整 cutoff/stake 集合、延迟与时间对齐筛选参数，并包含报表中的全成本及其配对增量区间、bootstrap 设置和经济门槛。fingerprint 对规范化参数和排序后的全部聚合结果行一起做 SHA-256：相同输入、代码与结果会产生相同标识，任一参数或结果变化都会改变标识，便于核对多个附件是否来自同一实验口径。当前 schema 为 v3，验证器仍按历史 v1/v2 结构重算旧 fingerprint，因此既不把新增字段静默补零，也不会破坏既有导出的可核验性。它不是数字签名，也不会证明数据质量、代码正确性或统计显著性。导出不包含市场 slug、逐笔盘口、数据库路径或采集数据；相同输入与代码会产生字节一致的 CSV，便于申请材料复核而不泄露原始数据。
+`--export-csv` 写出确定性聚合表；每行重复保存 schema 版本、64 位 `analysis_fingerprint`、软件版本、代码 revision、数据库 SHA-256、完整 cutoff/stake 集合、延迟与时间对齐筛选参数，并包含报表中的全成本、配对增量区间、成本增幅门槛及支持比例、bootstrap 设置和 ROI 经济门槛。fingerprint 对规范化参数和排序后的全部聚合结果行一起做 SHA-256：相同输入、代码与结果会产生相同标识，任一参数或结果变化都会改变标识，便于核对多个附件是否来自同一实验口径。当前 schema 为 v4，验证器仍按历史 v1/v2/v3 结构重算旧 fingerprint，因此既不把新增字段静默补零，也不会破坏既有导出的可核验性。它不是数字签名，也不会证明数据质量、代码正确性或统计显著性。导出不包含市场 slug、逐笔盘口、数据库路径或采集数据；相同输入与代码会产生字节一致的 CSV，便于申请材料复核而不泄露原始数据。
 
 可单独验证 CSV 的 schema、各行 provenance 一致性与完整结果指纹，并可选核对当时使用的只读数据库快照：
 
@@ -398,7 +399,7 @@ tailsweep verify-stake-export results/stake_sweep.csv \
 
 成功时打印 fingerprint，以及数据库是 `verified` 还是 `not_checked`；列缺失、元数据不一致、参数或结果被修改、指纹不匹配、数据库哈希不一致都会失败。验证只读取聚合 CSV 和可选数据库，不连接市场、不恢复原始盘口，也不证明未被共同替换的 CSV 与数据库来自可信来源；正式引用仍应另外保留对应 commit。
 
-`--export-svg` 生成依赖零额外绘图库的确定性图表：横轴为预设 paper stake，纵轴为相对最小 stake 的共同样本 ROI 差值（bps），竖线为配对移动区块 bootstrap 95% 区间；每个点的 tooltip 同时披露共同市场数、完全成交率、资金使用率、`all_in_bps`、`all_in_delta` 及其 95% 区间和 `p_degrade`。SVG 根节点保存同一 `analysis_fingerprint`，可与 CSV 对账，但图本身不替代 CSV 验证。负差值表示较大规模下观察到的 paper ROI 更差，不代表真实订单一定产生同等冲击；没有足够结果时图会明确显示空状态，不绘制模拟曲线。
+`--export-svg` 生成依赖零额外绘图库的确定性图表：横轴为预设 paper stake，纵轴为相对最小 stake 的共同样本 ROI 差值（bps），竖线为配对移动区块 bootstrap 95% 区间；每个点的 tooltip 同时披露共同市场数、完全成交率、资金使用率、`all_in_bps`、`all_in_delta` 及其 95% 区间、成本增幅门槛、`p_cost_up` 和 `p_degrade`。SVG 根节点保存同一 `analysis_fingerprint`，可与 CSV 对账，但图本身不替代 CSV 验证。负差值表示较大规模下观察到的 paper ROI 更差，不代表真实订单一定产生同等冲击；没有足够结果时图会明确显示空状态，不绘制模拟曲线。
 
 ## 延迟敏感性
 

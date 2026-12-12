@@ -53,7 +53,7 @@ STAKE_SWEEP_V2_FIELDS = (
     + ["all_in_cost_bps"]
     + STAKE_SWEEP_V1_FIELDS[20:]
 )
-STAKE_SWEEP_FIELDS = (
+STAKE_SWEEP_V3_FIELDS = (
     STAKE_SWEEP_V2_FIELDS[:21]
     + [
         "all_in_cost_delta_bps",
@@ -62,7 +62,15 @@ STAKE_SWEEP_FIELDS = (
     ]
     + STAKE_SWEEP_V2_FIELDS[21:]
 )
-STAKE_SWEEP_SCHEMA_VERSION = 3
+STAKE_SWEEP_FIELDS = (
+    STAKE_SWEEP_V3_FIELDS[:24]
+    + [
+        "minimum_all_in_cost_increase_bps",
+        "all_in_cost_increase_probability",
+    ]
+    + STAKE_SWEEP_V3_FIELDS[24:]
+)
+STAKE_SWEEP_SCHEMA_VERSION = 4
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
 
 CALIBRATION_V1_FIELDS = [
@@ -202,7 +210,7 @@ def stake_sweep_fingerprint(
     schema_version: int = STAKE_SWEEP_SCHEMA_VERSION,
 ) -> str:
     """Hash canonical stake-sweep inputs and aggregate results."""
-    if schema_version not in {1, 2, STAKE_SWEEP_SCHEMA_VERSION}:
+    if schema_version not in {1, 2, 3, STAKE_SWEEP_SCHEMA_VERSION}:
         raise ValueError(f"unsupported stake-sweep schema_version {schema_version}")
     ordered_rows = sorted(
         rows, key=lambda item: (item.source_kind, item.cutoff, item.stake)
@@ -210,6 +218,9 @@ def stake_sweep_fingerprint(
     serialized_rows = []
     for row in ordered_rows:
         serialized = asdict(row)
+        if schema_version <= 3:
+            serialized.pop("minimum_all_in_cost_increase_bps")
+            serialized.pop("all_in_cost_increase_probability")
         if schema_version <= 2:
             serialized.pop("all_in_cost_delta_bps")
             serialized.pop("all_in_cost_delta_ci_low")
@@ -333,6 +344,8 @@ def verify_stake_sweep_csv(
             reader = csv.DictReader(handle)
             if reader.fieldnames == STAKE_SWEEP_FIELDS:
                 csv_schema_version = STAKE_SWEEP_SCHEMA_VERSION
+            elif reader.fieldnames == STAKE_SWEEP_V3_FIELDS:
+                csv_schema_version = 3
             elif reader.fieldnames == STAKE_SWEEP_V2_FIELDS:
                 csv_schema_version = 2
             elif reader.fieldnames == STAKE_SWEEP_V1_FIELDS:
@@ -454,6 +467,23 @@ def verify_stake_sweep_csv(
                 if csv_schema_version >= 3
                 else None
             ),
+            minimum_all_in_cost_increase_bps=(
+                _stake_csv_float(
+                    raw["minimum_all_in_cost_increase_bps"],
+                    "minimum_all_in_cost_increase_bps",
+                )
+                if csv_schema_version >= 4
+                else 0.0
+            ),
+            all_in_cost_increase_probability=(
+                _stake_csv_float(
+                    raw["all_in_cost_increase_probability"],
+                    "all_in_cost_increase_probability",
+                    optional=True,
+                )
+                if csv_schema_version >= 4
+                else None
+            ),
             pnl=_stake_csv_float(raw["pnl"], "pnl"),
             roi=_stake_csv_float(raw["roi"], "roi", optional=True),
             baseline_stake=_stake_csv_float(raw["baseline_stake"], "baseline_stake"),
@@ -529,6 +559,12 @@ def verify_stake_sweep_csv(
             )
         ):
             raise ValueError("invalid stake-sweep all-in cost delta interval")
+        if row.minimum_all_in_cost_increase_bps < 0:
+            raise ValueError("stake-sweep all-in cost hurdle must be non-negative")
+        if row.all_in_cost_increase_probability is not None and not (
+            0 <= row.all_in_cost_increase_probability <= 1
+        ):
+            raise ValueError("invalid stake-sweep all-in cost increase probability")
     if not hmac.compare_digest(fingerprint, calculated):
         raise ValueError("analysis_fingerprint mismatch")
 
@@ -1481,6 +1517,16 @@ def write_stake_sweep_chart(
                 if row.degradation_probability is None
                 else f"{row.degradation_probability:.3f}"
             )
+            cost_increase_probability = (
+                "n/a"
+                if row.all_in_cost_increase_probability is None
+                else f"{row.all_in_cost_increase_probability:.3f}"
+            )
+            cost_increase_probability_attribute = (
+                "n/a"
+                if row.all_in_cost_increase_probability is None
+                else f"{row.all_in_cost_increase_probability:.12g}"
+            )
             all_in = (
                 "n/a"
                 if row.all_in_cost_bps is None
@@ -1526,7 +1572,10 @@ def write_stake_sweep_chart(
                 f"[{low * 10_000:.1f}, {high * 10_000:.1f}] bps; common markets "
                 f"{row.common_markets}; full fill {full_fill}; stake use {utilization}; "
                 f"all-in cost {all_in}; all-in cost delta {all_in_delta}; "
-                f"all-in delta 95% CI {all_in_delta_ci}; p_degrade {degradation}"
+                f"all-in delta 95% CI {all_in_delta_ci}; p_cost_up "
+                f"{cost_increase_probability} above "
+                f"{row.minimum_all_in_cost_increase_bps:g} bps; "
+                f"p_degrade {degradation}"
             )
             lines.extend(
                 [
@@ -1538,7 +1587,11 @@ def write_stake_sweep_chart(
                         f'data-all-in-bps="{all_in_attribute}" '
                         f'data-all-in-delta-bps="{all_in_delta_attribute}" '
                         f'data-all-in-delta-ci-low="{all_in_delta_low_attribute}" '
-                        f'data-all-in-delta-ci-high="{all_in_delta_high_attribute}">'
+                        f'data-all-in-delta-ci-high="{all_in_delta_high_attribute}" '
+                        f'data-all-in-increase-hurdle-bps="'
+                        f'{row.minimum_all_in_cost_increase_bps:.12g}" '
+                        f'data-all-in-increase-probability="'
+                        f'{cost_increase_probability_attribute}">'
                     ),
                     f"<title>{escape(tooltip)}</title>",
                     (
