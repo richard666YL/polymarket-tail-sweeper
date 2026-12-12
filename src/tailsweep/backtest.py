@@ -256,6 +256,7 @@ class StakeSweepRow:
     mean_stake_utilization: float | None
     share_weighted_slippage_bps: float | None
     cost_weighted_fee_bps: float | None
+    all_in_cost_bps: float | None
     pnl: float
     roi: float | None
     baseline_stake: float
@@ -951,6 +952,11 @@ def run_stake_sweep(
                             )
                             / total_cost
                             if total_cost
+                            else None
+                        ),
+                        all_in_cost_bps=(
+                            _all_in_cost_bps(common_results)
+                            if common_results
                             else None
                         ),
                         pnl=pnl,
@@ -3018,7 +3024,7 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
     lines = [
         (
             "source  cutoff  stake  eligible  common  retained  full_fill  "
-            "stake_use  slippage_bps  fee_bps  common_pnl  common_roi  "
+            "stake_use  slippage_bps  fee_bps  all_in_bps  common_pnl  common_roi  "
             "delta_vs_base          delta_95%_ci  p_degrade"
         )
     ]
@@ -3048,6 +3054,11 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
             if row.cost_weighted_fee_bps is not None
             else f"{'n/a':>7}"
         )
+        all_in = (
+            f"{row.all_in_cost_bps:>10.1f}"
+            if row.all_in_cost_bps is not None
+            else f"{'n/a':>10}"
+        )
         roi = f"{row.roi:>10.1%}" if row.roi is not None else f"{'n/a':>10}"
         delta = (
             f"{row.roi_delta:>13.1%}"
@@ -3068,7 +3079,7 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.stake:>6.2f}  "
             f"{row.eligible_at_stake:>8}  {row.common_markets:>6}  {retained}  "
-            f"{full_fill}  {stake_use}  {slippage}  {fee}  "
+            f"{full_fill}  {stake_use}  {slippage}  {fee}  {all_in}  "
             f"{row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}  "
             f"{degradation_probability}"
         )
@@ -3079,7 +3090,8 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
     lines.append(
         "Execution diagnostics: full_fill is the share exhausting the all-in stake; "
         "stake_use includes fees, slippage is share-weighted, and fee_bps is "
-        "fill-cost-weighted."
+        "fill-cost-weighted; all_in_bps combines slippage and fees against best-ask "
+        "notional on the same common markets."
     )
     if any(0 < row.common_markets < 20 for row in rows):
         lines.append(

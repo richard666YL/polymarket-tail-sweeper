@@ -15,7 +15,7 @@ from typing import Any
 
 from .backtest import CalibrationBin, StakeSweepRow, WalkForwardFold, WalkForwardRun
 
-STAKE_SWEEP_FIELDS = [
+STAKE_SWEEP_V1_FIELDS = [
     "schema_version",
     "analysis_fingerprint",
     "software_version",
@@ -48,7 +48,12 @@ STAKE_SWEEP_FIELDS = [
     "bootstrap_block_size",
     "seed",
 ]
-STAKE_SWEEP_SCHEMA_VERSION = 1
+STAKE_SWEEP_FIELDS = (
+    STAKE_SWEEP_V1_FIELDS[:20]
+    + ["all_in_cost_bps"]
+    + STAKE_SWEEP_V1_FIELDS[20:]
+)
+STAKE_SWEEP_SCHEMA_VERSION = 2
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
 
 CALIBRATION_V1_FIELDS = [
@@ -185,13 +190,22 @@ def stake_sweep_fingerprint(
     execution_latency_ms: int,
     max_opening_offset_ms: int | None,
     max_reference_age_ms: int | None,
+    schema_version: int = STAKE_SWEEP_SCHEMA_VERSION,
 ) -> str:
     """Hash canonical stake-sweep inputs and aggregate results."""
+    if schema_version not in {1, STAKE_SWEEP_SCHEMA_VERSION}:
+        raise ValueError(f"unsupported stake-sweep schema_version {schema_version}")
     ordered_rows = sorted(
         rows, key=lambda item: (item.source_kind, item.cutoff, item.stake)
     )
+    serialized_rows = []
+    for row in ordered_rows:
+        serialized = asdict(row)
+        if schema_version == 1:
+            serialized.pop("all_in_cost_bps")
+        serialized_rows.append(serialized)
     payload = {
-        "schema_version": STAKE_SWEEP_SCHEMA_VERSION,
+        "schema_version": schema_version,
         "software_version": software_version,
         "code_revision": code_revision,
         "database_sha256": database_digest,
@@ -202,7 +216,7 @@ def stake_sweep_fingerprint(
             "max_opening_offset_ms": max_opening_offset_ms,
             "max_reference_age_ms": max_reference_age_ms,
         },
-        "rows": [asdict(row) for row in ordered_rows],
+        "rows": serialized_rows,
     }
     canonical = json.dumps(
         payload,
@@ -304,7 +318,11 @@ def verify_stake_sweep_csv(
     try:
         with path.open(encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
-            if reader.fieldnames != STAKE_SWEEP_FIELDS:
+            if reader.fieldnames == STAKE_SWEEP_FIELDS:
+                csv_schema_version = STAKE_SWEEP_SCHEMA_VERSION
+            elif reader.fieldnames == STAKE_SWEEP_V1_FIELDS:
+                csv_schema_version = 1
+            else:
                 raise ValueError("stake-sweep CSV schema mismatch")
             raw_rows = list(reader)
     except (OSError, UnicodeError, csv.Error) as exc:
@@ -318,8 +336,10 @@ def verify_stake_sweep_csv(
             raise ValueError(f"inconsistent provenance metadata at row {row_number}")
 
     schema_version = _stake_csv_int(metadata["schema_version"], "schema_version")
-    if schema_version != STAKE_SWEEP_SCHEMA_VERSION:
-        raise ValueError(f"unsupported stake-sweep schema_version {schema_version}")
+    if schema_version != csv_schema_version:
+        raise ValueError(
+            "stake-sweep schema_version does not match the CSV columns"
+        )
     fingerprint = metadata["analysis_fingerprint"]
     if re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
         raise ValueError("invalid analysis_fingerprint")
@@ -385,6 +405,13 @@ def verify_stake_sweep_csv(
             cost_weighted_fee_bps=_stake_csv_float(
                 raw["cost_weighted_fee_bps"], "cost_weighted_fee_bps", optional=True
             ),
+            all_in_cost_bps=(
+                _stake_csv_float(
+                    raw["all_in_cost_bps"], "all_in_cost_bps", optional=True
+                )
+                if csv_schema_version >= 2
+                else None
+            ),
             pnl=_stake_csv_float(raw["pnl"], "pnl"),
             roi=_stake_csv_float(raw["roi"], "roi", optional=True),
             baseline_stake=_stake_csv_float(raw["baseline_stake"], "baseline_stake"),
@@ -433,7 +460,18 @@ def verify_stake_sweep_csv(
             "max_reference_age_ms",
             optional=True,
         ),
+        schema_version=csv_schema_version,
     )
+    if any(
+        value is not None and value < 0
+        for row in parsed_rows
+        for value in (
+            row.share_weighted_slippage_bps,
+            row.cost_weighted_fee_bps,
+            row.all_in_cost_bps,
+        )
+    ):
+        raise ValueError("stake-sweep execution costs must be non-negative")
     if not hmac.compare_digest(fingerprint, calculated):
         raise ValueError("analysis_fingerprint mismatch")
 
@@ -1386,12 +1424,22 @@ def write_stake_sweep_chart(
                 if row.degradation_probability is None
                 else f"{row.degradation_probability:.3f}"
             )
+            all_in = (
+                "n/a"
+                if row.all_in_cost_bps is None
+                else f"{row.all_in_cost_bps:.1f} bps"
+            )
+            all_in_attribute = (
+                "n/a"
+                if row.all_in_cost_bps is None
+                else f"{row.all_in_cost_bps:.12g}"
+            )
             tooltip = (
                 f"{source_kind} cutoff {cutoff}s; stake {row.stake:g} USDC; "
                 f"ROI delta {row.roi_delta * 10_000:.1f} bps; 95% CI "
                 f"[{low * 10_000:.1f}, {high * 10_000:.1f}] bps; common markets "
                 f"{row.common_markets}; full fill {full_fill}; stake use {utilization}; "
-                f"p_degrade {degradation}"
+                f"all-in cost {all_in}; p_degrade {degradation}"
             )
             lines.extend(
                 [
@@ -1399,7 +1447,8 @@ def write_stake_sweep_chart(
                         f'<g data-source-kind="{escape(source_kind)}" '
                         f'data-cutoff="{cutoff}" data-stake="{row.stake:.12g}" '
                         f'data-roi-delta="{row.roi_delta:.12g}" '
-                        f'data-common-markets="{row.common_markets}">'
+                        f'data-common-markets="{row.common_markets}" '
+                        f'data-all-in-bps="{all_in_attribute}">'
                     ),
                     f"<title>{escape(tooltip)}</title>",
                     (
