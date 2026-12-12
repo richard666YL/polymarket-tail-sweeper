@@ -62,7 +62,7 @@ STAKE_SWEEP_V3_FIELDS = (
     ]
     + STAKE_SWEEP_V2_FIELDS[21:]
 )
-STAKE_SWEEP_FIELDS = (
+STAKE_SWEEP_V4_FIELDS = (
     STAKE_SWEEP_V3_FIELDS[:24]
     + [
         "minimum_all_in_cost_increase_bps",
@@ -70,7 +70,12 @@ STAKE_SWEEP_FIELDS = (
     ]
     + STAKE_SWEEP_V3_FIELDS[24:]
 )
-STAKE_SWEEP_SCHEMA_VERSION = 4
+STAKE_SWEEP_FIELDS = (
+    STAKE_SWEEP_V4_FIELDS[:17]
+    + ["full_fill_rate_ci_low", "full_fill_rate_ci_high"]
+    + STAKE_SWEEP_V4_FIELDS[17:]
+)
+STAKE_SWEEP_SCHEMA_VERSION = 5
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
 
 CALIBRATION_V1_FIELDS = [
@@ -210,7 +215,7 @@ def stake_sweep_fingerprint(
     schema_version: int = STAKE_SWEEP_SCHEMA_VERSION,
 ) -> str:
     """Hash canonical stake-sweep inputs and aggregate results."""
-    if schema_version not in {1, 2, 3, STAKE_SWEEP_SCHEMA_VERSION}:
+    if schema_version not in {1, 2, 3, 4, STAKE_SWEEP_SCHEMA_VERSION}:
         raise ValueError(f"unsupported stake-sweep schema_version {schema_version}")
     ordered_rows = sorted(
         rows, key=lambda item: (item.source_kind, item.cutoff, item.stake)
@@ -218,6 +223,9 @@ def stake_sweep_fingerprint(
     serialized_rows = []
     for row in ordered_rows:
         serialized = asdict(row)
+        if schema_version <= 4:
+            serialized.pop("full_fill_rate_ci_low")
+            serialized.pop("full_fill_rate_ci_high")
         if schema_version <= 3:
             serialized.pop("minimum_all_in_cost_increase_bps")
             serialized.pop("all_in_cost_increase_probability")
@@ -344,6 +352,8 @@ def verify_stake_sweep_csv(
             reader = csv.DictReader(handle)
             if reader.fieldnames == STAKE_SWEEP_FIELDS:
                 csv_schema_version = STAKE_SWEEP_SCHEMA_VERSION
+            elif reader.fieldnames == STAKE_SWEEP_V4_FIELDS:
+                csv_schema_version = 4
             elif reader.fieldnames == STAKE_SWEEP_V3_FIELDS:
                 csv_schema_version = 3
             elif reader.fieldnames == STAKE_SWEEP_V2_FIELDS:
@@ -421,6 +431,24 @@ def verify_stake_sweep_csv(
             ),
             full_fill_rate=_stake_csv_float(
                 raw["full_fill_rate"], "full_fill_rate", optional=True
+            ),
+            full_fill_rate_ci_low=(
+                _stake_csv_float(
+                    raw["full_fill_rate_ci_low"],
+                    "full_fill_rate_ci_low",
+                    optional=True,
+                )
+                if csv_schema_version >= 5
+                else None
+            ),
+            full_fill_rate_ci_high=(
+                _stake_csv_float(
+                    raw["full_fill_rate_ci_high"],
+                    "full_fill_rate_ci_high",
+                    optional=True,
+                )
+                if csv_schema_version >= 5
+                else None
             ),
             mean_stake_utilization=_stake_csv_float(
                 raw["mean_stake_utilization"], "mean_stake_utilization", optional=True
@@ -545,6 +573,31 @@ def verify_stake_sweep_csv(
     ):
         raise ValueError("stake-sweep execution costs must be non-negative")
     for row in parsed_rows:
+        full_fill_interval = (
+            row.full_fill_rate,
+            row.full_fill_rate_ci_low,
+            row.full_fill_rate_ci_high,
+        )
+        if csv_schema_version >= 5 and (
+            (row.full_fill_rate is None and any(
+                value is not None for value in full_fill_interval[1:]
+            ))
+            or (
+                row.full_fill_rate is not None
+                and (
+                    row.full_fill_rate_ci_low is None
+                    or row.full_fill_rate_ci_high is None
+                    or not (
+                        0
+                        <= row.full_fill_rate_ci_low
+                        <= row.full_fill_rate
+                        <= row.full_fill_rate_ci_high
+                        <= 1
+                    )
+                )
+            )
+        ):
+            raise ValueError("invalid stake-sweep full-fill interval")
         delta_interval = (
             row.all_in_cost_delta_bps,
             row.all_in_cost_delta_ci_low,
@@ -1507,6 +1560,25 @@ def write_stake_sweep_chart(
             )
             low_y, high_y = y_position(low * 10_000), y_position(high * 10_000)
             full_fill = "n/a" if row.full_fill_rate is None else f"{row.full_fill_rate:.1%}"
+            full_fill_ci = (
+                "n/a"
+                if row.full_fill_rate_ci_low is None
+                or row.full_fill_rate_ci_high is None
+                else (
+                    f"[{row.full_fill_rate_ci_low:.1%}, "
+                    f"{row.full_fill_rate_ci_high:.1%}]"
+                )
+            )
+            full_fill_ci_low_attribute = (
+                "n/a"
+                if row.full_fill_rate_ci_low is None
+                else f"{row.full_fill_rate_ci_low:.12g}"
+            )
+            full_fill_ci_high_attribute = (
+                "n/a"
+                if row.full_fill_rate_ci_high is None
+                else f"{row.full_fill_rate_ci_high:.12g}"
+            )
             utilization = (
                 "n/a"
                 if row.mean_stake_utilization is None
@@ -1570,7 +1642,8 @@ def write_stake_sweep_chart(
                 f"{source_kind} cutoff {cutoff}s; stake {row.stake:g} USDC; "
                 f"ROI delta {row.roi_delta * 10_000:.1f} bps; 95% CI "
                 f"[{low * 10_000:.1f}, {high * 10_000:.1f}] bps; common markets "
-                f"{row.common_markets}; full fill {full_fill}; stake use {utilization}; "
+                f"{row.common_markets}; full fill {full_fill}; full-fill 95% CI "
+                f"{full_fill_ci}; stake use {utilization}; "
                 f"all-in cost {all_in}; all-in cost delta {all_in_delta}; "
                 f"all-in delta 95% CI {all_in_delta_ci}; p_cost_up "
                 f"{cost_increase_probability} above "
@@ -1584,6 +1657,8 @@ def write_stake_sweep_chart(
                         f'data-cutoff="{cutoff}" data-stake="{row.stake:.12g}" '
                         f'data-roi-delta="{row.roi_delta:.12g}" '
                         f'data-common-markets="{row.common_markets}" '
+                        f'data-full-fill-ci-low="{full_fill_ci_low_attribute}" '
+                        f'data-full-fill-ci-high="{full_fill_ci_high_attribute}" '
                         f'data-all-in-bps="{all_in_attribute}" '
                         f'data-all-in-delta-bps="{all_in_delta_attribute}" '
                         f'data-all-in-delta-ci-low="{all_in_delta_low_attribute}" '
