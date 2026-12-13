@@ -232,6 +232,10 @@ class LatencySweepRow:
     eligible_at_latency: int
     common_markets: int
     common_retention_rate: float | None
+    entry_cost_per_share: float | None
+    entry_cost_delta_bps: float | None
+    entry_cost_delta_ci_low: float | None
+    entry_cost_delta_ci_high: float | None
     spent: float
     pnl: float
     roi: float | None
@@ -794,6 +798,28 @@ def run_latency_sweep(
                 spent = sum(result.spent for result in common_results)
                 pnl = sum(result.pnl for result in common_results)
                 roi = pnl / spent if spent else None
+                if common_results:
+                    entry_cost = _entry_cost_per_share(common_results)
+                    baseline_entry_cost = _entry_cost_per_share(baseline_results)
+                    entry_cost_delta = (
+                        (entry_cost / baseline_entry_cost - 1) * 10_000
+                    )
+                    (
+                        entry_cost_delta_ci_low,
+                        entry_cost_delta_ci_high,
+                    ) = _paired_bootstrap_entry_cost_delta(
+                        common_results,
+                        baseline_results,
+                        samples=bootstrap_samples,
+                        block_size=bootstrap_block_size,
+                        seed=(
+                            f"{seed}:{source}:{cutoff}:{latency}:"
+                            "latency-entry-cost-delta"
+                        ),
+                    )
+                else:
+                    entry_cost = entry_cost_delta = None
+                    entry_cost_delta_ci_low = entry_cost_delta_ci_high = None
                 if roi is None or baseline_roi is None:
                     roi_delta = ci_low = ci_high = degradation_probability = None
                 else:
@@ -828,6 +854,10 @@ def run_latency_sweep(
                             if eligible_at_latency
                             else None
                         ),
+                        entry_cost_per_share=entry_cost,
+                        entry_cost_delta_bps=entry_cost_delta,
+                        entry_cost_delta_ci_low=entry_cost_delta_ci_low,
+                        entry_cost_delta_ci_high=entry_cost_delta_ci_high,
                         spent=spent,
                         pnl=pnl,
                         roi=roi,
@@ -1804,6 +1834,14 @@ def _all_in_cost_bps(rows: list[Result]) -> float:
     return ((nominal_cost + fees) / best_ask_notional - 1) * 10_000
 
 
+def _entry_cost_per_share(rows: list[Result]) -> float:
+    """Aggregate actual spend per simulated contract share, including fees."""
+    total_shares = sum(row.shares for row in rows)
+    if total_shares <= 0:
+        raise ValueError("entry cost requires positive simulated shares")
+    return sum(row.spent for row in rows) / total_shares
+
+
 def _bootstrap_all_in_cost_bps(
     rows: list[Result],
     *,
@@ -1984,6 +2022,35 @@ def _paired_bootstrap_all_in_cost_delta(
         _percentile(deltas, 0.975),
         exceedance_rate,
     )
+
+
+def _paired_bootstrap_entry_cost_delta(
+    current: list[Result],
+    baseline: list[Result],
+    *,
+    samples: int,
+    block_size: int,
+    seed: str,
+) -> tuple[float, float]:
+    """Paired interval for the relative change in actual spend per share."""
+    if len(current) != len(baseline) or not current:
+        raise ValueError("paired bootstrap requires equal non-empty samples")
+    rng = random.Random(seed)
+    deltas: list[float] = []
+    for _ in range(samples):
+        indices = _resample_indices(len(current), block_size, rng)
+        current_draw = [current[index] for index in indices]
+        baseline_draw = [baseline[index] for index in indices]
+        deltas.append(
+            (
+                _entry_cost_per_share(current_draw)
+                / _entry_cost_per_share(baseline_draw)
+                - 1
+            )
+            * 10_000
+        )
+    deltas.sort()
+    return _percentile(deltas, 0.025), _percentile(deltas, 0.975)
 
 
 def _paired_bootstrap_best_fixed_delta(
@@ -3152,7 +3219,8 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
     lines = [
         (
             "source  cutoff  latency  eligible  common  retained  common_pnl  "
-            "common_roi  delta_vs_base          delta_95%_ci  p_degrade"
+            "common_roi  entry_cost  entry_delta_bps  entry_delta_95%_ci  "
+            "delta_vs_base          delta_95%_ci  p_degrade"
         )
     ]
     for row in rows:
@@ -3175,15 +3243,38 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             if row.degradation_probability is not None
             else f"{'n/a':>9}"
         )
+        entry_cost = (
+            f"{row.entry_cost_per_share:>10.4f}"
+            if row.entry_cost_per_share is not None
+            else f"{'n/a':>10}"
+        )
+        entry_cost_delta = (
+            f"{row.entry_cost_delta_bps:>15.1f}"
+            if row.entry_cost_delta_bps is not None
+            else f"{'n/a':>12}"
+        )
+        entry_cost_delta_ci = (
+            f"[{row.entry_cost_delta_ci_low:>7.1f}, "
+            f"{row.entry_cost_delta_ci_high:>7.1f}]"
+            if row.entry_cost_delta_ci_low is not None
+            and row.entry_cost_delta_ci_high is not None
+            else "[    n/a,     n/a]"
+        )
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.latency_ms:>6}ms  "
             f"{row.eligible_at_latency:>8}  {row.common_markets:>6}  "
-            f"{retention}  {row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}  "
+            f"{retention}  {row.pnl:>10.2f}  {roi}  {entry_cost}  "
+            f"{entry_cost_delta}  {entry_cost_delta_ci}  {delta}  {delta_ci}  "
             f"{degradation_probability}"
         )
     lines.append(
         "Common support: PnL/ROI use only market slugs eligible at every requested latency; "
         "eligible is scenario-specific and retained=common/eligible (n/a when eligible=0)."
+    )
+    lines.append(
+        "Execution cost: entry_cost is actual simulated spend including fees divided "
+        "by acquired shares on the same common markets; entry_delta_bps and its paired "
+        "moving-block interval compare that unit cost with the minimum-latency baseline."
     )
     if any(0 < row.common_markets < 20 for row in rows):
         lines.append(
@@ -3207,7 +3298,7 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             {row.minimum_roi_degradation * 10_000 for row in rows}
         )
         lines.append(
-            "Paired ROI delta bootstrap: baseline_ms="
+            "Paired ROI/entry-cost delta bootstrap: baseline_ms="
             f"{baselines}, samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
             f"degradation_hurdle_bps={degradation_bps}; ordered resampling unit=market "
             "slug. p_degrade is the share of paired resamples whose baseline-minus-current "

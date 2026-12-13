@@ -428,6 +428,19 @@ class BacktestTests(unittest.TestCase):
                 all(row.common_retention_rate is None for row in proxy_sweep)
             )
             self.assertGreater(official_sweep[0].roi, official_sweep[1].roi)
+            self.assertIsNotNone(official_sweep[0].entry_cost_per_share)
+            self.assertIsNotNone(official_sweep[1].entry_cost_per_share)
+            self.assertEqual(official_sweep[0].entry_cost_delta_bps, 0.0)
+            self.assertGreater(official_sweep[1].entry_cost_delta_bps, 0.0)
+            for row in official_sweep:
+                self.assertAlmostEqual(
+                    row.entry_cost_delta_ci_low,
+                    row.entry_cost_delta_bps,
+                )
+                self.assertAlmostEqual(
+                    row.entry_cost_delta_ci_high,
+                    row.entry_cost_delta_bps,
+                )
             self.assertEqual(official_sweep[0].roi_delta, 0)
             self.assertLess(official_sweep[1].roi_delta, 0)
             self.assertEqual(official_sweep[0].minimum_roi_degradation, 0.005)
@@ -445,6 +458,10 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("100.0%", sweep_report)
             self.assertIn("retained=common/eligible", sweep_report)
             self.assertIn("delta_95%_ci", sweep_report)
+            self.assertIn("entry_cost", sweep_report)
+            self.assertIn("entry_delta_bps", sweep_report)
+            self.assertIn("entry_delta_95%_ci", sweep_report)
+            self.assertIn("Execution cost", sweep_report)
             self.assertIn("p_degrade", sweep_report)
             self.assertIn("Common support", sweep_report)
             self.assertIn("Exploratory warning", sweep_report)
