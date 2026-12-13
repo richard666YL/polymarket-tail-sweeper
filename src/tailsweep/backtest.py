@@ -236,6 +236,8 @@ class LatencySweepRow:
     entry_cost_delta_bps: float | None
     entry_cost_delta_ci_low: float | None
     entry_cost_delta_ci_high: float | None
+    minimum_entry_cost_increase_bps: float
+    entry_cost_increase_probability: float | None
     spent: float
     pnl: float
     roi: float | None
@@ -740,6 +742,7 @@ def run_latency_sweep(
     bootstrap_block_size: int = 1,
     seed: int = 1729,
     minimum_roi_degradation: float = 0.0,
+    minimum_entry_cost_increase_bps: float = 0.0,
     max_opening_offset_ms: int | None = None,
     max_reference_age_ms: int | None = None,
 ) -> list[LatencySweepRow]:
@@ -755,6 +758,13 @@ def run_latency_sweep(
         raise ValueError("bootstrap_block_size must be positive")
     if not math.isfinite(minimum_roi_degradation) or minimum_roi_degradation < 0:
         raise ValueError("minimum_roi_degradation must be finite and non-negative")
+    if (
+        not math.isfinite(minimum_entry_cost_increase_bps)
+        or minimum_entry_cost_increase_bps < 0
+    ):
+        raise ValueError(
+            "minimum_entry_cost_increase_bps must be finite and non-negative"
+        )
 
     baseline_latency = latencies[0]
     runs = {
@@ -807,6 +817,7 @@ def run_latency_sweep(
                     (
                         entry_cost_delta_ci_low,
                         entry_cost_delta_ci_high,
+                        entry_cost_increase_probability,
                     ) = _paired_bootstrap_entry_cost_delta(
                         common_results,
                         baseline_results,
@@ -816,10 +827,12 @@ def run_latency_sweep(
                             f"{seed}:{source}:{cutoff}:{latency}:"
                             "latency-entry-cost-delta"
                         ),
+                        threshold=minimum_entry_cost_increase_bps,
                     )
                 else:
                     entry_cost = entry_cost_delta = None
                     entry_cost_delta_ci_low = entry_cost_delta_ci_high = None
+                    entry_cost_increase_probability = None
                 if roi is None or baseline_roi is None:
                     roi_delta = ci_low = ci_high = degradation_probability = None
                 else:
@@ -858,6 +871,12 @@ def run_latency_sweep(
                         entry_cost_delta_bps=entry_cost_delta,
                         entry_cost_delta_ci_low=entry_cost_delta_ci_low,
                         entry_cost_delta_ci_high=entry_cost_delta_ci_high,
+                        minimum_entry_cost_increase_bps=(
+                            minimum_entry_cost_increase_bps
+                        ),
+                        entry_cost_increase_probability=(
+                            entry_cost_increase_probability
+                        ),
                         spent=spent,
                         pnl=pnl,
                         roi=roi,
@@ -2031,8 +2050,9 @@ def _paired_bootstrap_entry_cost_delta(
     samples: int,
     block_size: int,
     seed: str,
-) -> tuple[float, float]:
-    """Paired interval for the relative change in actual spend per share."""
+    threshold: float,
+) -> tuple[float, float, float]:
+    """Paired entry-cost interval and share strictly above a bps hurdle."""
     if len(current) != len(baseline) or not current:
         raise ValueError("paired bootstrap requires equal non-empty samples")
     rng = random.Random(seed)
@@ -2049,8 +2069,13 @@ def _paired_bootstrap_entry_cost_delta(
             )
             * 10_000
         )
+    exceedance_rate = sum(delta > threshold for delta in deltas) / samples
     deltas.sort()
-    return _percentile(deltas, 0.025), _percentile(deltas, 0.975)
+    return (
+        _percentile(deltas, 0.025),
+        _percentile(deltas, 0.975),
+        exceedance_rate,
+    )
 
 
 def _paired_bootstrap_best_fixed_delta(
@@ -3220,7 +3245,7 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
         (
             "source  cutoff  latency  eligible  common  retained  common_pnl  "
             "common_roi  entry_cost  entry_delta_bps  entry_delta_95%_ci  "
-            "delta_vs_base          delta_95%_ci  p_degrade"
+            "p_cost_up  delta_vs_base          delta_95%_ci  p_degrade"
         )
     ]
     for row in rows:
@@ -3260,11 +3285,17 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             and row.entry_cost_delta_ci_high is not None
             else "[    n/a,     n/a]"
         )
+        entry_cost_increase_probability = (
+            f"{row.entry_cost_increase_probability:>9.1%}"
+            if row.entry_cost_increase_probability is not None
+            else f"{'n/a':>9}"
+        )
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.latency_ms:>6}ms  "
             f"{row.eligible_at_latency:>8}  {row.common_markets:>6}  "
             f"{retention}  {row.pnl:>10.2f}  {roi}  {entry_cost}  "
-            f"{entry_cost_delta}  {entry_cost_delta_ci}  {delta}  {delta_ci}  "
+            f"{entry_cost_delta}  {entry_cost_delta_ci}  "
+            f"{entry_cost_increase_probability}  {delta}  {delta_ci}  "
             f"{degradation_probability}"
         )
     lines.append(
@@ -3297,12 +3328,17 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
         degradation_bps = sorted(
             {row.minimum_roi_degradation * 10_000 for row in rows}
         )
+        entry_cost_increase_bps = sorted(
+            {row.minimum_entry_cost_increase_bps for row in rows}
+        )
         lines.append(
             "Paired ROI/entry-cost delta bootstrap: baseline_ms="
             f"{baselines}, samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
+            f"entry_cost_increase_hurdle_bps={entry_cost_increase_bps}; "
             f"degradation_hurdle_bps={degradation_bps}; ordered resampling unit=market "
-            "slug. p_degrade is the share of paired resamples whose baseline-minus-current "
-            "ROI strictly exceeds the predeclared hurdle."
+            "slug. p_cost_up and p_degrade are the shares of paired resamples whose "
+            "entry-cost increase and baseline-minus-current ROI respectively strictly "
+            "exceed their predeclared hurdles."
         )
     return "\n".join(lines)
 

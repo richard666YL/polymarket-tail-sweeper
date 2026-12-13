@@ -404,6 +404,7 @@ class BacktestTests(unittest.TestCase):
                 bootstrap_block_size=2,
                 seed=42,
                 minimum_roi_degradation=0.005,
+                minimum_entry_cost_increase_bps=100.0,
             )
             repeated = run_latency_sweep(
                 path,
@@ -414,6 +415,7 @@ class BacktestTests(unittest.TestCase):
                 bootstrap_block_size=2,
                 seed=42,
                 minimum_roi_degradation=0.005,
+                minimum_entry_cost_increase_bps=100.0,
             )
             self.assertEqual(sweep, repeated)
             official_sweep = [row for row in sweep if row.source_kind == "official"]
@@ -432,6 +434,15 @@ class BacktestTests(unittest.TestCase):
             self.assertIsNotNone(official_sweep[1].entry_cost_per_share)
             self.assertEqual(official_sweep[0].entry_cost_delta_bps, 0.0)
             self.assertGreater(official_sweep[1].entry_cost_delta_bps, 0.0)
+            self.assertEqual(
+                official_sweep[0].minimum_entry_cost_increase_bps, 100.0
+            )
+            self.assertEqual(
+                official_sweep[0].entry_cost_increase_probability, 0.0
+            )
+            self.assertEqual(
+                official_sweep[1].entry_cost_increase_probability, 1.0
+            )
             for row in official_sweep:
                 self.assertAlmostEqual(
                     row.entry_cost_delta_ci_low,
@@ -461,6 +472,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("entry_cost", sweep_report)
             self.assertIn("entry_delta_bps", sweep_report)
             self.assertIn("entry_delta_95%_ci", sweep_report)
+            self.assertIn("p_cost_up", sweep_report)
             self.assertIn("Execution cost", sweep_report)
             self.assertIn("p_degrade", sweep_report)
             self.assertIn("Common support", sweep_report)
@@ -469,6 +481,9 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("samples=[100]", sweep_report)
             self.assertIn("block_sizes=[2]", sweep_report)
             self.assertIn("degradation_hurdle_bps=[50.0]", sweep_report)
+            self.assertIn(
+                "entry_cost_increase_hurdle_bps=[100.0]", sweep_report
+            )
 
             aligned_sweep = run_latency_sweep(
                 path,
@@ -1018,6 +1033,14 @@ class BacktestTests(unittest.TestCase):
                 25,
                 [0, 200],
                 minimum_roi_degradation=-0.01,
+            )
+        with self.assertRaises(ValueError):
+            run_latency_sweep(
+                Path("unused.db"),
+                [60],
+                25,
+                [0, 200],
+                minimum_entry_cost_increase_bps=-1,
             )
 
 
