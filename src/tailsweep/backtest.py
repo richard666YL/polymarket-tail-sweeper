@@ -239,6 +239,8 @@ class LatencySweepRow:
     roi_delta: float | None
     roi_delta_ci_low: float | None
     roi_delta_ci_high: float | None
+    minimum_roi_degradation: float
+    degradation_probability: float | None
     bootstrap_samples: int
     bootstrap_block_size: int
     seed: int
@@ -733,6 +735,7 @@ def run_latency_sweep(
     bootstrap_samples: int = 5_000,
     bootstrap_block_size: int = 1,
     seed: int = 1729,
+    minimum_roi_degradation: float = 0.0,
     max_opening_offset_ms: int | None = None,
     max_reference_age_ms: int | None = None,
 ) -> list[LatencySweepRow]:
@@ -746,6 +749,8 @@ def run_latency_sweep(
         raise ValueError("bootstrap_samples must be positive")
     if bootstrap_block_size <= 0:
         raise ValueError("bootstrap_block_size must be positive")
+    if not math.isfinite(minimum_roi_degradation) or minimum_roi_degradation < 0:
+        raise ValueError("minimum_roi_degradation must be finite and non-negative")
 
     baseline_latency = latencies[0]
     runs = {
@@ -790,7 +795,7 @@ def run_latency_sweep(
                 pnl = sum(result.pnl for result in common_results)
                 roi = pnl / spent if spent else None
                 if roi is None or baseline_roi is None:
-                    roi_delta = ci_low = ci_high = None
+                    roi_delta = ci_low = ci_high = degradation_probability = None
                 else:
                     roi_delta = roi - baseline_roi
                     ci_low, ci_high, _ = _paired_bootstrap_roi_delta(
@@ -799,6 +804,17 @@ def run_latency_sweep(
                         samples=bootstrap_samples,
                         block_size=bootstrap_block_size,
                         seed=f"{seed}:{source}:{cutoff}:{latency}:latency-delta",
+                    )
+                    _, _, degradation_probability = _paired_bootstrap_roi_delta(
+                        baseline_results,
+                        common_results,
+                        samples=bootstrap_samples,
+                        block_size=bootstrap_block_size,
+                        seed=(
+                            f"{seed}:{source}:{cutoff}:{latency}:"
+                            "latency-degradation"
+                        ),
+                        threshold=minimum_roi_degradation,
                     )
                 rows.append(
                     LatencySweepRow(
@@ -819,6 +835,8 @@ def run_latency_sweep(
                         roi_delta=roi_delta,
                         roi_delta_ci_low=ci_low,
                         roi_delta_ci_high=ci_high,
+                        minimum_roi_degradation=minimum_roi_degradation,
+                        degradation_probability=degradation_probability,
                         bootstrap_samples=bootstrap_samples,
                         bootstrap_block_size=bootstrap_block_size,
                         seed=seed,
@@ -3134,7 +3152,7 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
     lines = [
         (
             "source  cutoff  latency  eligible  common  retained  common_pnl  "
-            "common_roi  delta_vs_base          delta_95%_ci"
+            "common_roi  delta_vs_base          delta_95%_ci  p_degrade"
         )
     ]
     for row in rows:
@@ -3152,10 +3170,16 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             if row.common_retention_rate is not None
             else f"{'n/a':>8}"
         )
+        degradation_probability = (
+            f"{row.degradation_probability:>9.1%}"
+            if row.degradation_probability is not None
+            else f"{'n/a':>9}"
+        )
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.latency_ms:>6}ms  "
             f"{row.eligible_at_latency:>8}  {row.common_markets:>6}  "
-            f"{retention}  {row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}"
+            f"{retention}  {row.pnl:>10.2f}  {roi}  {delta}  {delta_ci}  "
+            f"{degradation_probability}"
         )
     lines.append(
         "Common support: PnL/ROI use only market slugs eligible at every requested latency; "
@@ -3179,10 +3203,15 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
         samples = sorted({row.bootstrap_samples for row in rows})
         block_sizes = sorted({row.bootstrap_block_size for row in rows})
         seeds = sorted({row.seed for row in rows})
+        degradation_bps = sorted(
+            {row.minimum_roi_degradation * 10_000 for row in rows}
+        )
         lines.append(
             "Paired ROI delta bootstrap: baseline_ms="
             f"{baselines}, samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
-            "ordered resampling unit=market slug."
+            f"degradation_hurdle_bps={degradation_bps}; ordered resampling unit=market "
+            "slug. p_degrade is the share of paired resamples whose baseline-minus-current "
+            "ROI strictly exceeds the predeclared hurdle."
         )
     return "\n".join(lines)
 

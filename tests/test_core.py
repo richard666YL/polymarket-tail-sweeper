@@ -403,6 +403,7 @@ class BacktestTests(unittest.TestCase):
                 bootstrap_samples=100,
                 bootstrap_block_size=2,
                 seed=42,
+                minimum_roi_degradation=0.005,
             )
             repeated = run_latency_sweep(
                 path,
@@ -412,6 +413,7 @@ class BacktestTests(unittest.TestCase):
                 bootstrap_samples=100,
                 bootstrap_block_size=2,
                 seed=42,
+                minimum_roi_degradation=0.005,
             )
             self.assertEqual(sweep, repeated)
             official_sweep = [row for row in sweep if row.source_kind == "official"]
@@ -428,6 +430,9 @@ class BacktestTests(unittest.TestCase):
             self.assertGreater(official_sweep[0].roi, official_sweep[1].roi)
             self.assertEqual(official_sweep[0].roi_delta, 0)
             self.assertLess(official_sweep[1].roi_delta, 0)
+            self.assertEqual(official_sweep[0].minimum_roi_degradation, 0.005)
+            self.assertEqual(official_sweep[0].degradation_probability, 0.0)
+            self.assertEqual(official_sweep[1].degradation_probability, 1.0)
             self.assertAlmostEqual(
                 official_sweep[1].roi_delta_ci_low, official_sweep[1].roi_delta
             )
@@ -440,11 +445,13 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("100.0%", sweep_report)
             self.assertIn("retained=common/eligible", sweep_report)
             self.assertIn("delta_95%_ci", sweep_report)
+            self.assertIn("p_degrade", sweep_report)
             self.assertIn("Common support", sweep_report)
             self.assertIn("Exploratory warning", sweep_report)
             self.assertIn("Degenerate bootstrap warning", sweep_report)
             self.assertIn("samples=[100]", sweep_report)
             self.assertIn("block_sizes=[2]", sweep_report)
+            self.assertIn("degradation_hurdle_bps=[50.0]", sweep_report)
 
             aligned_sweep = run_latency_sweep(
                 path,
@@ -986,6 +993,14 @@ class BacktestTests(unittest.TestCase):
                 25,
                 [0, 200],
                 bootstrap_block_size=0,
+            )
+        with self.assertRaises(ValueError):
+            run_latency_sweep(
+                Path("unused.db"),
+                [60],
+                25,
+                [0, 200],
+                minimum_roi_degradation=-0.01,
             )
 
 
