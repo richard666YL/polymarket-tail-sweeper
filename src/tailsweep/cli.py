@@ -106,6 +106,9 @@ def _parser() -> argparse.ArgumentParser:
     stake_sweep.add_argument(
         "--min-all-in-cost-increase-bps", type=float, default=0.0
     )
+    stake_sweep.add_argument(
+        "--min-stake-utilization-decline-pp", type=float, default=0.0
+    )
     stake_sweep.add_argument("--max-opening-offset-ms", type=int)
     stake_sweep.add_argument("--max-reference-age-ms", type=int)
     stake_sweep.add_argument(
@@ -383,6 +386,13 @@ def main() -> None:
             raise SystemExit(
                 "--min-all-in-cost-increase-bps must be finite and non-negative"
             )
+        if (
+            not math.isfinite(args.min_stake_utilization_decline_pp)
+            or not 0 <= args.min_stake_utilization_decline_pp <= 100
+        ):
+            raise SystemExit(
+                "--min-stake-utilization-decline-pp must be finite and between 0 and 100"
+            )
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
         rows = run_stake_sweep(
@@ -398,6 +408,9 @@ def main() -> None:
             minimum_roi_degradation=(args.min_roi_degradation_bps / 10_000),
             minimum_all_in_cost_increase_bps=(
                 args.min_all_in_cost_increase_bps
+            ),
+            minimum_stake_utilization_decline=(
+                args.min_stake_utilization_decline_pp / 100
             ),
         )
         print(format_stake_sweep(rows))

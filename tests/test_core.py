@@ -476,6 +476,7 @@ class BacktestTests(unittest.TestCase):
                 seed=42,
                 minimum_roi_degradation=0.005,
                 minimum_all_in_cost_increase_bps=10.0,
+                minimum_stake_utilization_decline=0.1,
             )
             official_stakes = [
                 row for row in stake_sweep if row.source_kind == "official"
@@ -505,6 +506,13 @@ class BacktestTests(unittest.TestCase):
                     row.stake_utilization_delta_ci_high,
                     row.stake_utilization_delta,
                 )
+                self.assertEqual(row.minimum_stake_utilization_decline, 0.1)
+            self.assertEqual(
+                official_stakes[0].stake_utilization_decline_probability, 0.0
+            )
+            self.assertEqual(
+                official_stakes[1].stake_utilization_decline_probability, 1.0
+            )
             self.assertIsNotNone(official_stakes[0].all_in_cost_bps)
             self.assertIsNotNone(official_stakes[1].all_in_cost_bps)
             self.assertGreaterEqual(official_stakes[0].all_in_cost_bps, 0)
@@ -541,6 +549,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("stake_use", stake_report)
             self.assertIn("use_delta", stake_report)
             self.assertIn("use_delta_95%_ci", stake_report)
+            self.assertIn("p_use_down", stake_report)
             self.assertIn("all_in_bps", stake_report)
             self.assertIn("all_in_delta", stake_report)
             self.assertIn("all_in_delta_95%_ci", stake_report)
@@ -553,6 +562,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("p_degrade", stake_report)
             self.assertIn("degradation_hurdle_bps=[50.0]", stake_report)
             self.assertIn("all_in_increase_hurdle_bps=[10.0]", stake_report)
+            self.assertIn("utilization_decline_hurdle_pp=[10.0]", stake_report)
 
             stake_csv = Path(directory) / "stake_sweep.csv"
             repeated_csv = Path(directory) / "stake_sweep_repeated.csv"
@@ -592,10 +602,12 @@ class BacktestTests(unittest.TestCase):
             with stake_csv.open(encoding="utf-8", newline="") as handle:
                 exported_rows = list(csv.DictReader(handle))
             self.assertEqual(len(exported_rows), len(stake_sweep))
-            self.assertEqual(exported_rows[0]["schema_version"], "6")
+            self.assertEqual(exported_rows[0]["schema_version"], "7")
             self.assertIn("stake_utilization_delta", exported_rows[0])
             self.assertIn("stake_utilization_delta_ci_low", exported_rows[0])
             self.assertIn("stake_utilization_delta_ci_high", exported_rows[0])
+            self.assertIn("minimum_stake_utilization_decline", exported_rows[0])
+            self.assertIn("stake_utilization_decline_probability", exported_rows[0])
             self.assertIn("full_fill_rate_ci_low", exported_rows[0])
             self.assertIn("full_fill_rate_ci_high", exported_rows[0])
             self.assertIn("all_in_cost_bps", exported_rows[0])
@@ -634,6 +646,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("all-in cost delta", chart_text)
             self.assertIn("full-fill 95% CI", chart_text)
             self.assertIn("use-delta 95% CI", chart_text)
+            self.assertIn("p_use_down", chart_text)
             self.assertIn("p_cost_up", chart_text)
             self.assertIn("data-all-in-bps=", chart_text)
             self.assertIn("data-all-in-delta-bps=", chart_text)
@@ -644,6 +657,8 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("data-stake-use-delta=", chart_text)
             self.assertIn("data-stake-use-delta-ci-low=", chart_text)
             self.assertIn("data-stake-use-delta-ci-high=", chart_text)
+            self.assertIn("data-stake-use-decline-hurdle-pp=", chart_text)
+            self.assertIn("data-stake-use-decline-probability=", chart_text)
             self.assertNotIn("btc-updown-5m-1000", chart_text)
 
             verified_fingerprint, database_verified = verify_stake_sweep_csv(
@@ -652,6 +667,10 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(verified_fingerprint, fingerprint)
             self.assertTrue(database_verified)
 
+            v7_only_fields = {
+                "minimum_stake_utilization_decline",
+                "stake_utilization_decline_probability",
+            }
             v6_only_fields = {
                 "stake_utilization_delta",
                 "stake_utilization_delta_ci_low",
@@ -670,9 +689,31 @@ class BacktestTests(unittest.TestCase):
                 "all_in_cost_delta_ci_low",
                 "all_in_cost_delta_ci_high",
             }
+            v6_csv = Path(directory) / "stake_sweep_v6.csv"
+            v6_fields = [
+                field for field in exported_rows[0] if field not in v7_only_fields
+            ]
+            v6_fingerprint = stake_sweep_fingerprint(
+                stake_sweep, **export_kwargs, schema_version=6
+            )
+            v6_rows = []
+            for exported_row in exported_rows:
+                v6_row = {field: exported_row[field] for field in v6_fields}
+                v6_row["schema_version"] = "6"
+                v6_row["analysis_fingerprint"] = v6_fingerprint
+                v6_rows.append(v6_row)
+            with v6_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=v6_fields)
+                writer.writeheader()
+                writer.writerows(v6_rows)
+            verified_v6_fingerprint, _ = verify_stake_sweep_csv(v6_csv)
+            self.assertEqual(verified_v6_fingerprint, v6_fingerprint)
+
             v5_csv = Path(directory) / "stake_sweep_v5.csv"
             v5_fields = [
-                field for field in exported_rows[0] if field not in v6_only_fields
+                field
+                for field in exported_rows[0]
+                if field not in v7_only_fields and field not in v6_only_fields
             ]
             v5_fingerprint = stake_sweep_fingerprint(
                 stake_sweep, **export_kwargs, schema_version=5
@@ -694,7 +735,9 @@ class BacktestTests(unittest.TestCase):
             v4_fields = [
                 field
                 for field in exported_rows[0]
-                if field not in v6_only_fields and field not in v5_only_fields
+                if field not in v7_only_fields
+                and field not in v6_only_fields
+                and field not in v5_only_fields
             ]
             v4_fingerprint = stake_sweep_fingerprint(
                 stake_sweep, **export_kwargs, schema_version=4
@@ -716,7 +759,8 @@ class BacktestTests(unittest.TestCase):
             v3_fields = [
                 field
                 for field in exported_rows[0]
-                if field not in v6_only_fields
+                if field not in v7_only_fields
+                and field not in v6_only_fields
                 and field not in v5_only_fields
                 and field not in v4_only_fields
             ]
@@ -740,7 +784,8 @@ class BacktestTests(unittest.TestCase):
             v2_fields = [
                 field
                 for field in exported_rows[0]
-                if field not in v6_only_fields
+                if field not in v7_only_fields
+                and field not in v6_only_fields
                 and field not in v5_only_fields
                 and field not in v4_only_fields
                 and field not in v3_only_fields
@@ -766,6 +811,7 @@ class BacktestTests(unittest.TestCase):
                 field
                 for field in exported_rows[0]
                 if field != "all_in_cost_bps"
+                and field not in v7_only_fields
                 and field not in v6_only_fields
                 and field not in v5_only_fields
                 and field not in v4_only_fields
@@ -919,6 +965,13 @@ class BacktestTests(unittest.TestCase):
                 [60],
                 [25],
                 minimum_all_in_cost_increase_bps=-1,
+            )
+        with self.assertRaises(ValueError):
+            run_stake_sweep(
+                Path("unused.db"),
+                [60],
+                [25],
+                minimum_stake_utilization_decline=1.01,
             )
 
     def test_rejects_invalid_latency_bootstrap_configuration(self) -> None:

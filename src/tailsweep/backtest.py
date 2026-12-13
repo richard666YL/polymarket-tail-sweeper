@@ -259,6 +259,8 @@ class StakeSweepRow:
     stake_utilization_delta: float | None
     stake_utilization_delta_ci_low: float | None
     stake_utilization_delta_ci_high: float | None
+    minimum_stake_utilization_decline: float
+    stake_utilization_decline_probability: float | None
     share_weighted_slippage_bps: float | None
     cost_weighted_fee_bps: float | None
     all_in_cost_bps: float | None
@@ -838,6 +840,7 @@ def run_stake_sweep(
     seed: int = 1729,
     minimum_roi_degradation: float = 0.0,
     minimum_all_in_cost_increase_bps: float = 0.0,
+    minimum_stake_utilization_decline: float = 0.0,
 ) -> list[StakeSweepRow]:
     """Compare paper stakes on common eligible market slugs."""
     unique_stakes = sorted(set(stakes))
@@ -857,6 +860,13 @@ def run_stake_sweep(
     ):
         raise ValueError(
             "minimum_all_in_cost_increase_bps must be finite and non-negative"
+        )
+    if (
+        not math.isfinite(minimum_stake_utilization_decline)
+        or not 0 <= minimum_stake_utilization_decline <= 1
+    ):
+        raise ValueError(
+            "minimum_stake_utilization_decline must be finite and between 0 and 1"
         )
 
     runs = {
@@ -931,7 +941,8 @@ def run_stake_sweep(
                     (
                         stake_utilization_delta_ci_low,
                         stake_utilization_delta_ci_high,
-                    ) = _bootstrap_mean(
+                        stake_utilization_decline_probability,
+                    ) = _bootstrap_mean_with_decline_probability(
                         utilization_differences,
                         samples=bootstrap_samples,
                         confidence=0.95,
@@ -939,6 +950,7 @@ def run_stake_sweep(
                         seed=(
                             f"{seed}:{source}:{cutoff}:{stake}:stake-use-delta"
                         ),
+                        threshold=minimum_stake_utilization_decline,
                     )
                     full_fill_rate = (
                         sum(result.fully_filled for result in common_results)
@@ -976,6 +988,7 @@ def run_stake_sweep(
                     stake_utilization_delta = None
                     stake_utilization_delta_ci_low = None
                     stake_utilization_delta_ci_high = None
+                    stake_utilization_decline_probability = None
                     full_fill_rate = None
                     full_fill_ci_low = full_fill_ci_high = None
                     all_in_cost = all_in_cost_delta = None
@@ -1022,6 +1035,12 @@ def run_stake_sweep(
                         ),
                         stake_utilization_delta_ci_high=(
                             stake_utilization_delta_ci_high
+                        ),
+                        minimum_stake_utilization_decline=(
+                            minimum_stake_utilization_decline
+                        ),
+                        stake_utilization_decline_probability=(
+                            stake_utilization_decline_probability
                         ),
                         share_weighted_slippage_bps=(
                             sum(
@@ -1803,6 +1822,31 @@ def _bootstrap_mean(
     means.sort()
     tail = (1 - confidence) / 2
     return _percentile(means, tail), _percentile(means, 1 - tail)
+
+
+def _bootstrap_mean_with_decline_probability(
+    values: list[float],
+    *,
+    samples: int,
+    confidence: float,
+    block_size: int,
+    seed: str,
+    threshold: float,
+) -> tuple[float, float, float]:
+    """Mean interval and support that a paired delta declines past a hurdle."""
+    rng = random.Random(seed)
+    means: list[float] = []
+    for _ in range(samples):
+        indices = _resample_indices(len(values), block_size, rng)
+        means.append(sum(values[index] for index in indices) / len(indices))
+    decline_probability = sum(mean < -threshold for mean in means) / samples
+    means.sort()
+    tail = (1 - confidence) / 2
+    return (
+        _percentile(means, tail),
+        _percentile(means, 1 - tail),
+        decline_probability,
+    )
 
 
 def _binary_log_loss(probability: float, outcome: float) -> float:
@@ -3149,7 +3193,7 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
         (
             "source  cutoff  stake  eligible  common  retained  full_fill  "
             "full_fill_95%_ci  stake_use  use_delta  use_delta_95%_ci  "
-            "slippage_bps  fee_bps  all_in_bps  all_in_delta  "
+            "p_use_down  slippage_bps  fee_bps  all_in_bps  all_in_delta  "
             "all_in_delta_95%_ci  p_cost_up  common_pnl  common_roi  delta_vs_base  "
             "delta_95%_ci  p_degrade"
         )
@@ -3188,6 +3232,11 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
             if row.stake_utilization_delta_ci_low is not None
             and row.stake_utilization_delta_ci_high is not None
             else "[    n/a,     n/a]"
+        )
+        utilization_decline_probability = (
+            f"{row.stake_utilization_decline_probability:>10.1%}"
+            if row.stake_utilization_decline_probability is not None
+            else f"{'n/a':>10}"
         )
         slippage = (
             f"{row.share_weighted_slippage_bps:>12.1f}"
@@ -3242,7 +3291,8 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.stake:>6.2f}  "
             f"{row.eligible_at_stake:>8}  {row.common_markets:>6}  {retained}  "
             f"{full_fill}  {full_fill_ci}  {stake_use}  {stake_use_delta}  "
-            f"{stake_use_delta_ci}  {slippage}  {fee}  {all_in}  "
+            f"{stake_use_delta_ci}  {utilization_decline_probability}  "
+            f"{slippage}  {fee}  {all_in}  "
             f"{all_in_delta}  {all_in_delta_ci}  {cost_increase_probability}  "
             f"{row.pnl:>10.2f}  {roi}  "
             f"{delta}  {delta_ci}  "
@@ -3286,12 +3336,18 @@ def format_stake_sweep(rows: list[StakeSweepRow]) -> str:
         cost_increase_bps = sorted(
             {row.minimum_all_in_cost_increase_bps for row in rows}
         )
+        utilization_decline_pp = sorted(
+            {row.minimum_stake_utilization_decline * 100 for row in rows}
+        )
         lines.append(
-            f"Paired ROI/all-in delta bootstrap: baseline_stake={baselines}, "
+            f"Paired ROI/all-in/utilization delta bootstrap: baseline_stake={baselines}, "
             f"samples={samples}, block_sizes={block_sizes}, seeds={seeds}, "
+            f"utilization_decline_hurdle_pp={utilization_decline_pp}, "
             f"degradation_hurdle_bps={degradation_bps}, "
             f"all_in_increase_hurdle_bps={cost_increase_bps}; "
-            "ordered resampling unit=market slug."
+            "ordered resampling unit=market slug. p_use_down is the share of "
+            "paired resamples whose baseline-minus-current utilization strictly "
+            "exceeds the predeclared percentage-point hurdle."
         )
     return "\n".join(lines)
 

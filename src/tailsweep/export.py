@@ -75,7 +75,7 @@ STAKE_SWEEP_V5_FIELDS = (
     + ["full_fill_rate_ci_low", "full_fill_rate_ci_high"]
     + STAKE_SWEEP_V4_FIELDS[17:]
 )
-STAKE_SWEEP_FIELDS = (
+STAKE_SWEEP_V6_FIELDS = (
     STAKE_SWEEP_V5_FIELDS[:20]
     + [
         "stake_utilization_delta",
@@ -84,7 +84,15 @@ STAKE_SWEEP_FIELDS = (
     ]
     + STAKE_SWEEP_V5_FIELDS[20:]
 )
-STAKE_SWEEP_SCHEMA_VERSION = 6
+STAKE_SWEEP_FIELDS = (
+    STAKE_SWEEP_V6_FIELDS[:23]
+    + [
+        "minimum_stake_utilization_decline",
+        "stake_utilization_decline_probability",
+    ]
+    + STAKE_SWEEP_V6_FIELDS[23:]
+)
+STAKE_SWEEP_SCHEMA_VERSION = 7
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
 
 CALIBRATION_V1_FIELDS = [
@@ -224,7 +232,7 @@ def stake_sweep_fingerprint(
     schema_version: int = STAKE_SWEEP_SCHEMA_VERSION,
 ) -> str:
     """Hash canonical stake-sweep inputs and aggregate results."""
-    if schema_version not in {1, 2, 3, 4, 5, STAKE_SWEEP_SCHEMA_VERSION}:
+    if schema_version not in {1, 2, 3, 4, 5, 6, STAKE_SWEEP_SCHEMA_VERSION}:
         raise ValueError(f"unsupported stake-sweep schema_version {schema_version}")
     ordered_rows = sorted(
         rows, key=lambda item: (item.source_kind, item.cutoff, item.stake)
@@ -232,6 +240,9 @@ def stake_sweep_fingerprint(
     serialized_rows = []
     for row in ordered_rows:
         serialized = asdict(row)
+        if schema_version <= 6:
+            serialized.pop("minimum_stake_utilization_decline")
+            serialized.pop("stake_utilization_decline_probability")
         if schema_version <= 5:
             serialized.pop("stake_utilization_delta")
             serialized.pop("stake_utilization_delta_ci_low")
@@ -365,6 +376,8 @@ def verify_stake_sweep_csv(
             reader = csv.DictReader(handle)
             if reader.fieldnames == STAKE_SWEEP_FIELDS:
                 csv_schema_version = STAKE_SWEEP_SCHEMA_VERSION
+            elif reader.fieldnames == STAKE_SWEEP_V6_FIELDS:
+                csv_schema_version = 6
             elif reader.fieldnames == STAKE_SWEEP_V5_FIELDS:
                 csv_schema_version = 5
             elif reader.fieldnames == STAKE_SWEEP_V4_FIELDS:
@@ -493,6 +506,23 @@ def verify_stake_sweep_csv(
                     optional=True,
                 )
                 if csv_schema_version >= 6
+                else None
+            ),
+            minimum_stake_utilization_decline=(
+                _stake_csv_float(
+                    raw["minimum_stake_utilization_decline"],
+                    "minimum_stake_utilization_decline",
+                )
+                if csv_schema_version >= 7
+                else 0.0
+            ),
+            stake_utilization_decline_probability=(
+                _stake_csv_float(
+                    raw["stake_utilization_decline_probability"],
+                    "stake_utilization_decline_probability",
+                    optional=True,
+                )
+                if csv_schema_version >= 7
                 else None
             ),
             share_weighted_slippage_bps=_stake_csv_float(
@@ -631,6 +661,17 @@ def verify_stake_sweep_csv(
             <= row.stake_utilization_delta_ci_high
         ):
             raise ValueError("invalid stake-sweep utilization delta interval")
+        if not 0 <= row.minimum_stake_utilization_decline <= 1:
+            raise ValueError("stake-sweep utilization decline hurdle must be in [0, 1]")
+        if row.stake_utilization_decline_probability is not None and not (
+            0 <= row.stake_utilization_decline_probability <= 1
+        ):
+            raise ValueError("invalid stake-sweep utilization decline probability")
+        if csv_schema_version >= 7 and (
+            (row.mean_stake_utilization is None)
+            != (row.stake_utilization_decline_probability is None)
+        ):
+            raise ValueError("incomplete stake-sweep utilization decline probability")
         full_fill_interval = (
             row.full_fill_rate,
             row.full_fill_rate_ci_low,
@@ -1671,6 +1712,16 @@ def write_stake_sweep_chart(
                 if row.stake_utilization_delta_ci_high is None
                 else f"{row.stake_utilization_delta_ci_high:.12g}"
             )
+            utilization_decline_probability = (
+                "n/a"
+                if row.stake_utilization_decline_probability is None
+                else f"{row.stake_utilization_decline_probability:.3f}"
+            )
+            utilization_decline_probability_attribute = (
+                "n/a"
+                if row.stake_utilization_decline_probability is None
+                else f"{row.stake_utilization_decline_probability:.12g}"
+            )
             degradation = (
                 "n/a"
                 if row.degradation_probability is None
@@ -1732,6 +1783,8 @@ def write_stake_sweep_chart(
                 f"{row.common_markets}; full fill {full_fill}; full-fill 95% CI "
                 f"{full_fill_ci}; stake use {utilization}; use delta "
                 f"{utilization_delta}; use-delta 95% CI {utilization_delta_ci}; "
+                f"p_use_down {utilization_decline_probability} above "
+                f"{row.minimum_stake_utilization_decline * 100:g} pp; "
                 f"all-in cost {all_in}; all-in cost delta {all_in_delta}; "
                 f"all-in delta 95% CI {all_in_delta_ci}; p_cost_up "
                 f"{cost_increase_probability} above "
@@ -1752,6 +1805,10 @@ def write_stake_sweep_chart(
                         f'{utilization_delta_low_attribute}" '
                         f'data-stake-use-delta-ci-high="'
                         f'{utilization_delta_high_attribute}" '
+                        f'data-stake-use-decline-hurdle-pp="'
+                        f'{row.minimum_stake_utilization_decline * 100:.12g}" '
+                        f'data-stake-use-decline-probability="'
+                        f'{utilization_decline_probability_attribute}" '
                         f'data-all-in-bps="{all_in_attribute}" '
                         f'data-all-in-delta-bps="{all_in_delta_attribute}" '
                         f'data-all-in-delta-ci-low="{all_in_delta_low_attribute}" '
