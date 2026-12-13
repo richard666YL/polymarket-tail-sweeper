@@ -494,6 +494,17 @@ class BacktestTests(unittest.TestCase):
                 official_stakes[0].mean_stake_utilization, 1.0, places=5
             )
             self.assertLess(official_stakes[1].mean_stake_utilization, 0.75)
+            self.assertEqual(official_stakes[0].stake_utilization_delta, 0.0)
+            self.assertLess(official_stakes[1].stake_utilization_delta, 0.0)
+            for row in official_stakes:
+                self.assertAlmostEqual(
+                    row.stake_utilization_delta_ci_low,
+                    row.stake_utilization_delta,
+                )
+                self.assertAlmostEqual(
+                    row.stake_utilization_delta_ci_high,
+                    row.stake_utilization_delta,
+                )
             self.assertIsNotNone(official_stakes[0].all_in_cost_bps)
             self.assertIsNotNone(official_stakes[1].all_in_cost_bps)
             self.assertGreaterEqual(official_stakes[0].all_in_cost_bps, 0)
@@ -528,6 +539,8 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("full_fill", stake_report)
             self.assertIn("full_fill_95%_ci", stake_report)
             self.assertIn("stake_use", stake_report)
+            self.assertIn("use_delta", stake_report)
+            self.assertIn("use_delta_95%_ci", stake_report)
             self.assertIn("all_in_bps", stake_report)
             self.assertIn("all_in_delta", stake_report)
             self.assertIn("all_in_delta_95%_ci", stake_report)
@@ -579,7 +592,10 @@ class BacktestTests(unittest.TestCase):
             with stake_csv.open(encoding="utf-8", newline="") as handle:
                 exported_rows = list(csv.DictReader(handle))
             self.assertEqual(len(exported_rows), len(stake_sweep))
-            self.assertEqual(exported_rows[0]["schema_version"], "5")
+            self.assertEqual(exported_rows[0]["schema_version"], "6")
+            self.assertIn("stake_utilization_delta", exported_rows[0])
+            self.assertIn("stake_utilization_delta_ci_low", exported_rows[0])
+            self.assertIn("stake_utilization_delta_ci_high", exported_rows[0])
             self.assertIn("full_fill_rate_ci_low", exported_rows[0])
             self.assertIn("full_fill_rate_ci_high", exported_rows[0])
             self.assertIn("all_in_cost_bps", exported_rows[0])
@@ -617,6 +633,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("all-in cost", chart_text)
             self.assertIn("all-in cost delta", chart_text)
             self.assertIn("full-fill 95% CI", chart_text)
+            self.assertIn("use-delta 95% CI", chart_text)
             self.assertIn("p_cost_up", chart_text)
             self.assertIn("data-all-in-bps=", chart_text)
             self.assertIn("data-all-in-delta-bps=", chart_text)
@@ -624,6 +641,9 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("data-all-in-increase-probability=", chart_text)
             self.assertIn("data-full-fill-ci-low=", chart_text)
             self.assertIn("data-full-fill-ci-high=", chart_text)
+            self.assertIn("data-stake-use-delta=", chart_text)
+            self.assertIn("data-stake-use-delta-ci-low=", chart_text)
+            self.assertIn("data-stake-use-delta-ci-high=", chart_text)
             self.assertNotIn("btc-updown-5m-1000", chart_text)
 
             verified_fingerprint, database_verified = verify_stake_sweep_csv(
@@ -632,6 +652,11 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(verified_fingerprint, fingerprint)
             self.assertTrue(database_verified)
 
+            v6_only_fields = {
+                "stake_utilization_delta",
+                "stake_utilization_delta_ci_low",
+                "stake_utilization_delta_ci_high",
+            }
             v5_only_fields = {
                 "full_fill_rate_ci_low",
                 "full_fill_rate_ci_high",
@@ -645,9 +670,31 @@ class BacktestTests(unittest.TestCase):
                 "all_in_cost_delta_ci_low",
                 "all_in_cost_delta_ci_high",
             }
+            v5_csv = Path(directory) / "stake_sweep_v5.csv"
+            v5_fields = [
+                field for field in exported_rows[0] if field not in v6_only_fields
+            ]
+            v5_fingerprint = stake_sweep_fingerprint(
+                stake_sweep, **export_kwargs, schema_version=5
+            )
+            v5_rows = []
+            for exported_row in exported_rows:
+                v5_row = {field: exported_row[field] for field in v5_fields}
+                v5_row["schema_version"] = "5"
+                v5_row["analysis_fingerprint"] = v5_fingerprint
+                v5_rows.append(v5_row)
+            with v5_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=v5_fields)
+                writer.writeheader()
+                writer.writerows(v5_rows)
+            verified_v5_fingerprint, _ = verify_stake_sweep_csv(v5_csv)
+            self.assertEqual(verified_v5_fingerprint, v5_fingerprint)
+
             v4_csv = Path(directory) / "stake_sweep_v4.csv"
             v4_fields = [
-                field for field in exported_rows[0] if field not in v5_only_fields
+                field
+                for field in exported_rows[0]
+                if field not in v6_only_fields and field not in v5_only_fields
             ]
             v4_fingerprint = stake_sweep_fingerprint(
                 stake_sweep, **export_kwargs, schema_version=4
@@ -669,7 +716,9 @@ class BacktestTests(unittest.TestCase):
             v3_fields = [
                 field
                 for field in exported_rows[0]
-                if field not in v4_only_fields and field not in v5_only_fields
+                if field not in v6_only_fields
+                and field not in v5_only_fields
+                and field not in v4_only_fields
             ]
             v3_fingerprint = stake_sweep_fingerprint(
                 stake_sweep, **export_kwargs, schema_version=3
@@ -691,9 +740,10 @@ class BacktestTests(unittest.TestCase):
             v2_fields = [
                 field
                 for field in exported_rows[0]
-                if field not in v3_only_fields
-                and field not in v4_only_fields
+                if field not in v6_only_fields
                 and field not in v5_only_fields
+                and field not in v4_only_fields
+                and field not in v3_only_fields
             ]
             v2_fingerprint = stake_sweep_fingerprint(
                 stake_sweep, **export_kwargs, schema_version=2
@@ -716,9 +766,10 @@ class BacktestTests(unittest.TestCase):
                 field
                 for field in exported_rows[0]
                 if field != "all_in_cost_bps"
-                and field not in v3_only_fields
-                and field not in v4_only_fields
+                and field not in v6_only_fields
                 and field not in v5_only_fields
+                and field not in v4_only_fields
+                and field not in v3_only_fields
             ]
             legacy_fingerprint = stake_sweep_fingerprint(
                 stake_sweep, **export_kwargs, schema_version=1
