@@ -36,6 +36,7 @@ from .export import (
     verify_walk_forward_manifest,
     write_calibration_chart,
     write_calibration_csv,
+    write_latency_sweep_chart,
     write_stake_sweep_chart,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -97,6 +98,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     latency_sweep.add_argument("--max-opening-offset-ms", type=int)
     latency_sweep.add_argument("--max-reference-age-ms", type=int)
+    latency_sweep.add_argument(
+        "--export-svg", help="write deterministic paired latency-effect SVG"
+    )
     stake_sweep = sub.add_parser(
         "stake-sweep", help="common-support paper-stake depth sensitivity"
     )
@@ -364,27 +368,23 @@ def main() -> None:
             )
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
-        print(
-            format_latency_sweep(
-                run_latency_sweep(
-                    settings.db_path,
-                    cutoffs,
-                    args.stake,
-                    latencies,
-                    bootstrap_samples=args.bootstrap_samples,
-                    bootstrap_block_size=args.bootstrap_block_size,
-                    seed=args.seed,
-                    minimum_roi_degradation=(
-                        args.min_roi_degradation_bps / 10_000
-                    ),
-                    minimum_entry_cost_increase_bps=(
-                        args.min_entry_cost_increase_bps
-                    ),
-                    max_opening_offset_ms=args.max_opening_offset_ms,
-                    max_reference_age_ms=args.max_reference_age_ms,
-                )
-            )
+        rows = run_latency_sweep(
+            settings.db_path,
+            cutoffs,
+            args.stake,
+            latencies,
+            bootstrap_samples=args.bootstrap_samples,
+            bootstrap_block_size=args.bootstrap_block_size,
+            seed=args.seed,
+            minimum_roi_degradation=(args.min_roi_degradation_bps / 10_000),
+            minimum_entry_cost_increase_bps=args.min_entry_cost_increase_bps,
+            max_opening_offset_ms=args.max_opening_offset_ms,
+            max_reference_age_ms=args.max_reference_age_ms,
         )
+        print(format_latency_sweep(rows))
+        if args.export_svg:
+            export_path = write_latency_sweep_chart(rows, Path(args.export_svg))
+            print(f"exported={export_path}")
     elif args.command == "stake-sweep":
         cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
         if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):

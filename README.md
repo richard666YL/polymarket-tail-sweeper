@@ -416,7 +416,8 @@ tailsweep backtest --cutoffs 60,30,10 --latency-ms 250
 tailsweep latency-sweep --cutoffs 60,30,10 --latencies-ms 0,250,500,1000 \
   --bootstrap-samples 5000 --bootstrap-block-size 12 --seed 1729 \
   --min-roi-degradation-bps 50 \
-  --min-entry-cost-increase-bps 25
+  --min-entry-cost-increase-bps 25 \
+  --export-svg results/latency_sweep.svg
 ```
 
 不同延迟可能因盘口覆盖差异纳入不同市场，直接比较各自 ROI 会混合延迟效应与样本变化。`latency-sweep` 因此在每个参考源和 cutoff 内先取所有延迟均可成交的市场 slug 交集，再只用这批共同样本计算 `common_pnl` 和 `common_roi`；同时保留每个情景原本的 `eligible` 数量，并报告 `retained = common / eligible`，直接展示共同样本筛选造成的样本损失。某情景没有 eligible 市场时保留率显示 `n/a`，不会伪造 0% 或 100%。
@@ -424,6 +425,8 @@ tailsweep latency-sweep --cutoffs 60,30,10 --latencies-ms 0,250,500,1000 \
 表中的 `delta_vs_base` 是当前延迟的共同样本 ROI 减去最小延迟的共同样本 ROI。报告同时给出同批市场的 `entry_cost = 总实际投入（含 fee）/ 总成交份额`，以及相对最小延迟的单位入场成本变化 `entry_delta_bps` 和 95% 区间。该指标把延迟期间的 ask 价格漂移、跨档滑点与 taker fee 合并到每份二元合约的实际成本中，可与最终 outcome 主导的 ROI 变化分开查看。它不把价格漂移解释为纯技术延迟因果效应：信号后市场信息、其他参与者行为与采样时点变化也可能同时推动价格，且模型仍不估计排队、撤单、隐藏流动性或订单冲击。
 
 ROI 和单位入场成本增量的 95% 区间都使用配对 percentile bootstrap：每次按市场开始时间排序的 slug 做圆形移动区块重采样，并让当前延迟与基准延迟使用完全相同的抽样索引，从而保留同一市场两种执行情景之间的相关性。`p_cost_up` 是单位入场成本增量严格超过预先声明 `--min-entry-cost-increase-bps` 门槛的重采样比例；`p_degrade` 是“基准延迟 ROI 减当前延迟 ROI”严格超过 `--min-roi-degradation-bps` 门槛的比例。二者回答延迟效应是否达到实际关心的幅度，不是后验概率或传统 p 值。默认 5,000 次、随机种子 `1729`，两个门槛、样本数、区块长度和种子都会打印以便复现。
+
+`--export-svg` 把同一批共同样本结果导出为确定性敏感性图：横轴为预设延迟，纵轴为相对最小延迟的 ROI 差值（bps），竖线为配对移动区块 bootstrap 95% 区间。每个点的 tooltip 和 `data-*` 属性保留共同市场数、单位入场成本及其差值区间、`p_cost_up`、`p_degrade`、区块长度、重采样次数和随机种子，便于从图回到研究设定。图只绘制实际可计算的聚合结果，不包含市场 slug 或原始盘口；共同样本为零时明确显示空状态，不生成模拟曲线或填补数值。SVG 是可视化摘要，不替代终端表、数据库快照或 commit provenance，也不能证明真实订单可按快照成交。
 
 该表是配对的 paper-trading 延迟敏感性分析，不包含真实成交，也不对共同样本之外的市场进行插值。延迟集合、两个经济门槛、区块长度与种子必须在查看结果前声明，不能事后选择最有利门槛。保留率只描述每个延迟情景中有多少可成交市场也出现在所有其他情景，并不判断缺失机制是否随机；低保留率提示配对结论适用范围较窄，高保留率也不能排除所有延迟同时缺失的市场。共同样本为零时 ROI、单位入场成本、差值区间与支持比例会显示 `n/a`；共同市场少于 20 个时仍应视为探索性结果，不能据此作盈利能力、执行成本或延迟效应稳定性的结论。
 

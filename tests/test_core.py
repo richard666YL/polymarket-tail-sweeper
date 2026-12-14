@@ -41,6 +41,7 @@ from tailsweep.export import (
     verify_walk_forward_manifest,
     write_calibration_chart,
     write_calibration_csv,
+    write_latency_sweep_chart,
     write_stake_sweep_chart,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -484,6 +485,32 @@ class BacktestTests(unittest.TestCase):
             self.assertIn(
                 "entry_cost_increase_hurdle_bps=[100.0]", sweep_report
             )
+            latency_chart = Path(directory) / "latency_sweep.svg"
+            repeated_latency_chart = Path(directory) / "latency_sweep_repeated.svg"
+            write_latency_sweep_chart(sweep, latency_chart)
+            write_latency_sweep_chart(repeated, repeated_latency_chart)
+            self.assertEqual(
+                latency_chart.read_bytes(), repeated_latency_chart.read_bytes()
+            )
+            latency_chart_text = latency_chart.read_text(encoding="utf-8")
+            ET.fromstring(latency_chart_text)
+            self.assertIn("Execution-latency sensitivity", latency_chart_text)
+            self.assertIn("Execution latency (ms)", latency_chart_text)
+            self.assertIn("ROI delta vs baseline (bps)", latency_chart_text)
+            self.assertIn("p_cost_up", latency_chart_text)
+            self.assertIn("p_degrade", latency_chart_text)
+            self.assertIn('data-source-kind="official"', latency_chart_text)
+            self.assertIn('data-latency-ms="200"', latency_chart_text)
+            self.assertIn('data-common-markets="1"', latency_chart_text)
+            self.assertIn("data-entry-cost-delta-bps=", latency_chart_text)
+            self.assertIn(
+                "data-entry-cost-increase-probability=", latency_chart_text
+            )
+            self.assertIn(
+                "data-roi-degradation-probability=", latency_chart_text
+            )
+            self.assertIn('data-bootstrap-samples="100"', latency_chart_text)
+            self.assertNotIn("btc-updown-5m-1000", latency_chart_text)
 
             aligned_sweep = run_latency_sweep(
                 path,
@@ -506,6 +533,19 @@ class BacktestTests(unittest.TestCase):
                 max_reference_age_ms=1_000,
             )
             self.assertTrue(all(row.common_markets == 0 for row in fresh_sweep))
+            empty_latency_chart = Path(directory) / "empty_latency_sweep.svg"
+            write_latency_sweep_chart(fresh_sweep, empty_latency_chart)
+            empty_latency_chart_text = empty_latency_chart.read_text(
+                encoding="utf-8"
+            )
+            ET.fromstring(empty_latency_chart_text)
+            self.assertIn(
+                "No paired latency effects available", empty_latency_chart_text
+            )
+            self.assertIn(
+                "No result values were imputed.", empty_latency_chart_text
+            )
+            self.assertNotIn("<polyline", empty_latency_chart_text)
 
             stake_sweep = run_stake_sweep(
                 path,
