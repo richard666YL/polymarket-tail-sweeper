@@ -232,6 +232,10 @@ class LatencySweepRow:
     eligible_at_latency: int
     common_markets: int
     common_retention_rate: float | None
+    mean_stake_utilization: float | None
+    stake_utilization_delta: float | None
+    stake_utilization_delta_ci_low: float | None
+    stake_utilization_delta_ci_high: float | None
     entry_cost_per_share: float | None
     entry_cost_delta_bps: float | None
     entry_cost_delta_ci_low: float | None
@@ -809,6 +813,39 @@ def run_latency_sweep(
                 pnl = sum(result.pnl for result in common_results)
                 roi = pnl / spent if spent else None
                 if common_results:
+                    stake_utilizations = [
+                        result.spent / stake for result in common_results
+                    ]
+                    baseline_stake_utilizations = [
+                        result.spent / stake for result in baseline_results
+                    ]
+                    mean_stake_utilization = (
+                        sum(stake_utilizations) / len(common_results)
+                    )
+                    utilization_differences = [
+                        current - baseline
+                        for current, baseline in zip(
+                            stake_utilizations,
+                            baseline_stake_utilizations,
+                            strict=True,
+                        )
+                    ]
+                    stake_utilization_delta = (
+                        sum(utilization_differences) / len(common_results)
+                    )
+                    (
+                        stake_utilization_delta_ci_low,
+                        stake_utilization_delta_ci_high,
+                    ) = _bootstrap_mean(
+                        utilization_differences,
+                        samples=bootstrap_samples,
+                        confidence=0.95,
+                        block_size=bootstrap_block_size,
+                        seed=(
+                            f"{seed}:{source}:{cutoff}:{latency}:"
+                            "latency-stake-use-delta"
+                        ),
+                    )
                     entry_cost = _entry_cost_per_share(common_results)
                     baseline_entry_cost = _entry_cost_per_share(baseline_results)
                     entry_cost_delta = (
@@ -830,6 +867,10 @@ def run_latency_sweep(
                         threshold=minimum_entry_cost_increase_bps,
                     )
                 else:
+                    mean_stake_utilization = None
+                    stake_utilization_delta = None
+                    stake_utilization_delta_ci_low = None
+                    stake_utilization_delta_ci_high = None
                     entry_cost = entry_cost_delta = None
                     entry_cost_delta_ci_low = entry_cost_delta_ci_high = None
                     entry_cost_increase_probability = None
@@ -866,6 +907,14 @@ def run_latency_sweep(
                             len(common_slugs) / eligible_at_latency
                             if eligible_at_latency
                             else None
+                        ),
+                        mean_stake_utilization=mean_stake_utilization,
+                        stake_utilization_delta=stake_utilization_delta,
+                        stake_utilization_delta_ci_low=(
+                            stake_utilization_delta_ci_low
+                        ),
+                        stake_utilization_delta_ci_high=(
+                            stake_utilization_delta_ci_high
                         ),
                         entry_cost_per_share=entry_cost,
                         entry_cost_delta_bps=entry_cost_delta,
@@ -3244,7 +3293,8 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
     lines = [
         (
             "source  cutoff  latency  eligible  common  retained  common_pnl  "
-            "common_roi  entry_cost  entry_delta_bps  entry_delta_95%_ci  "
+            "common_roi  stake_use  use_delta  use_delta_95%_ci  entry_cost  "
+            "entry_delta_bps  entry_delta_95%_ci  "
             "p_cost_up  delta_vs_base          delta_95%_ci  p_degrade"
         )
     ]
@@ -3262,6 +3312,23 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             f"{row.common_retention_rate:>8.1%}"
             if row.common_retention_rate is not None
             else f"{'n/a':>8}"
+        )
+        stake_utilization = (
+            f"{row.mean_stake_utilization:>9.1%}"
+            if row.mean_stake_utilization is not None
+            else f"{'n/a':>9}"
+        )
+        stake_utilization_delta = (
+            f"{row.stake_utilization_delta:>9.1%}"
+            if row.stake_utilization_delta is not None
+            else f"{'n/a':>9}"
+        )
+        stake_utilization_delta_ci = (
+            f"[{row.stake_utilization_delta_ci_low:>7.1%}, "
+            f"{row.stake_utilization_delta_ci_high:>7.1%}]"
+            if row.stake_utilization_delta_ci_low is not None
+            and row.stake_utilization_delta_ci_high is not None
+            else "[    n/a,     n/a]"
         )
         degradation_probability = (
             f"{row.degradation_probability:>9.1%}"
@@ -3293,7 +3360,8 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
         lines.append(
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.latency_ms:>6}ms  "
             f"{row.eligible_at_latency:>8}  {row.common_markets:>6}  "
-            f"{retention}  {row.pnl:>10.2f}  {roi}  {entry_cost}  "
+            f"{retention}  {row.pnl:>10.2f}  {roi}  {stake_utilization}  "
+            f"{stake_utilization_delta}  {stake_utilization_delta_ci}  {entry_cost}  "
             f"{entry_cost_delta}  {entry_cost_delta_ci}  "
             f"{entry_cost_increase_probability}  {delta}  {delta_ci}  "
             f"{degradation_probability}"
@@ -3306,6 +3374,11 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
         "Execution cost: entry_cost is actual simulated spend including fees divided "
         "by acquired shares on the same common markets; entry_delta_bps and its paired "
         "moving-block interval compare that unit cost with the minimum-latency baseline."
+    )
+    lines.append(
+        "Execution depth: stake_use is mean actual spend divided by the fixed paper "
+        "stake on common markets; use_delta and its paired moving-block interval compare "
+        "the same markets with the minimum-latency baseline."
     )
     if any(0 < row.common_markets < 20 for row in rows):
         lines.append(
@@ -3332,7 +3405,7 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             {row.minimum_entry_cost_increase_bps for row in rows}
         )
         lines.append(
-            "Paired ROI/entry-cost delta bootstrap: baseline_ms="
+            "Paired ROI/entry-cost/stake-use delta bootstrap: baseline_ms="
             f"{baselines}, samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
             f"entry_cost_increase_hurdle_bps={entry_cost_increase_bps}; "
             f"degradation_hurdle_bps={degradation_bps}; ordered resampling unit=market "
