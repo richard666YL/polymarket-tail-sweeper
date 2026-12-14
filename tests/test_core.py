@@ -43,6 +43,7 @@ from tailsweep.export import (
     write_calibration_chart,
     write_calibration_csv,
     write_latency_sweep_chart,
+    write_latency_sweep_csv,
     write_stake_sweep_chart,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -488,6 +489,8 @@ class BacktestTests(unittest.TestCase):
             )
             latency_chart = Path(directory) / "latency_sweep.svg"
             repeated_latency_chart = Path(directory) / "latency_sweep_repeated.svg"
+            latency_csv = Path(directory) / "latency_sweep.csv"
+            repeated_latency_csv = Path(directory) / "latency_sweep_repeated.csv"
             latency_fingerprint_kwargs = {
                 "software_version": "0.test",
                 "code_revision": "a" * 40,
@@ -517,6 +520,33 @@ class BacktestTests(unittest.TestCase):
             self.assertNotEqual(
                 latency_fingerprint, changed_latency_fingerprint
             )
+            write_latency_sweep_csv(
+                sweep, latency_csv, **latency_fingerprint_kwargs
+            )
+            write_latency_sweep_csv(
+                list(reversed(repeated)),
+                repeated_latency_csv,
+                **latency_fingerprint_kwargs,
+            )
+            self.assertEqual(
+                latency_csv.read_bytes(), repeated_latency_csv.read_bytes()
+            )
+            with latency_csv.open(encoding="utf-8", newline="") as handle:
+                latency_export_rows = list(csv.DictReader(handle))
+            self.assertEqual(len(latency_export_rows), len(sweep))
+            self.assertTrue(
+                all(
+                    row["analysis_fingerprint"] == latency_fingerprint
+                    for row in latency_export_rows
+                )
+            )
+            self.assertEqual(latency_export_rows[0]["schema_version"], "1")
+            self.assertEqual(
+                latency_export_rows[0]["requested_latencies_ms"], "[0,200]"
+            )
+            self.assertIn("entry_cost_delta_ci_low", latency_export_rows[0])
+            self.assertIn("degradation_probability", latency_export_rows[0])
+            self.assertNotIn("slug", latency_export_rows[0])
             write_latency_sweep_chart(
                 sweep,
                 latency_chart,

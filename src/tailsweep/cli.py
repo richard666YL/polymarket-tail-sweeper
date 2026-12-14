@@ -38,6 +38,7 @@ from .export import (
     write_calibration_chart,
     write_calibration_csv,
     write_latency_sweep_chart,
+    write_latency_sweep_csv,
     write_stake_sweep_chart,
     write_stake_sweep_csv,
     write_walk_forward_export,
@@ -99,6 +100,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     latency_sweep.add_argument("--max-opening-offset-ms", type=int)
     latency_sweep.add_argument("--max-reference-age-ms", type=int)
+    latency_sweep.add_argument(
+        "--export-csv", help="write deterministic aggregate latency-sweep CSV"
+    )
     latency_sweep.add_argument(
         "--export-svg", help="write deterministic paired latency-effect SVG"
     )
@@ -383,33 +387,46 @@ def main() -> None:
             max_reference_age_ms=args.max_reference_age_ms,
         )
         print(format_latency_sweep(rows))
-        if args.export_svg:
-            fingerprint = latency_sweep_fingerprint(
-                rows,
-                software_version=__version__,
-                code_revision=detect_code_revision(),
-                database_digest=database_sha256(settings.db_path),
-                requested_cutoffs=cutoffs,
-                requested_latencies_ms=latencies,
-                stake=args.stake,
-                max_opening_offset_ms=args.max_opening_offset_ms,
-                max_reference_age_ms=args.max_reference_age_ms,
-                bootstrap_samples=args.bootstrap_samples,
-                bootstrap_block_size=args.bootstrap_block_size,
-                seed=args.seed,
-                minimum_roi_degradation=(
+        if args.export_csv or args.export_svg:
+            export_kwargs = {
+                "software_version": __version__,
+                "code_revision": detect_code_revision(),
+                "database_digest": database_sha256(settings.db_path),
+                "requested_cutoffs": cutoffs,
+                "requested_latencies_ms": latencies,
+                "stake": args.stake,
+                "max_opening_offset_ms": args.max_opening_offset_ms,
+                "max_reference_age_ms": args.max_reference_age_ms,
+                "bootstrap_samples": args.bootstrap_samples,
+                "bootstrap_block_size": args.bootstrap_block_size,
+                "seed": args.seed,
+                "minimum_roi_degradation": (
                     args.min_roi_degradation_bps / 10_000
                 ),
-                minimum_entry_cost_increase_bps=(
+                "minimum_entry_cost_increase_bps": (
                     args.min_entry_cost_increase_bps
                 ),
+            }
+            fingerprint = latency_sweep_fingerprint(rows, **export_kwargs)
+            export_paths = []
+            if args.export_csv:
+                export_paths.append(
+                    write_latency_sweep_csv(
+                        rows, Path(args.export_csv), **export_kwargs
+                    )
+                )
+            if args.export_svg:
+                export_paths.append(
+                    write_latency_sweep_chart(
+                        rows,
+                        Path(args.export_svg),
+                        analysis_fingerprint=fingerprint,
+                    )
+                )
+            print(
+                f"exported={','.join(map(str, export_paths))} "
+                f"fingerprint={fingerprint}"
             )
-            export_path = write_latency_sweep_chart(
-                rows,
-                Path(args.export_svg),
-                analysis_fingerprint=fingerprint,
-            )
-            print(f"exported={export_path} fingerprint={fingerprint}")
     elif args.command == "stake-sweep":
         cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
         if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):

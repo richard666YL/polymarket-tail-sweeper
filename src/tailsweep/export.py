@@ -100,7 +100,43 @@ STAKE_SWEEP_FIELDS = (
 )
 STAKE_SWEEP_SCHEMA_VERSION = 7
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
-LATENCY_SWEEP_FINGERPRINT_SCHEMA_VERSION = 1
+LATENCY_SWEEP_SCHEMA_VERSION = 1
+LATENCY_SWEEP_FIELDS = [
+    "schema_version",
+    "analysis_fingerprint",
+    "software_version",
+    "code_revision",
+    "database_sha256",
+    "requested_cutoffs",
+    "requested_latencies_ms",
+    "stake",
+    "max_opening_offset_ms",
+    "max_reference_age_ms",
+    "source_kind",
+    "cutoff",
+    "latency_ms",
+    "eligible_at_latency",
+    "common_markets",
+    "common_retention_rate",
+    "entry_cost_per_share",
+    "entry_cost_delta_bps",
+    "entry_cost_delta_ci_low",
+    "entry_cost_delta_ci_high",
+    "minimum_entry_cost_increase_bps",
+    "entry_cost_increase_probability",
+    "spent",
+    "pnl",
+    "roi",
+    "baseline_latency_ms",
+    "roi_delta",
+    "roi_delta_ci_low",
+    "roi_delta_ci_high",
+    "minimum_roi_degradation",
+    "degradation_probability",
+    "bootstrap_samples",
+    "bootstrap_block_size",
+    "seed",
+]
 
 CALIBRATION_V1_FIELDS = [
     "schema_version",
@@ -307,10 +343,10 @@ def latency_sweep_fingerprint(
     seed: int,
     minimum_roi_degradation: float,
     minimum_entry_cost_increase_bps: float,
-    schema_version: int = LATENCY_SWEEP_FINGERPRINT_SCHEMA_VERSION,
+    schema_version: int = LATENCY_SWEEP_SCHEMA_VERSION,
 ) -> str:
     """Hash canonical latency-sweep inputs and aggregate paired results."""
-    if schema_version != LATENCY_SWEEP_FINGERPRINT_SCHEMA_VERSION:
+    if schema_version != LATENCY_SWEEP_SCHEMA_VERSION:
         raise ValueError(
             f"unsupported latency fingerprint schema_version {schema_version}"
         )
@@ -347,6 +383,75 @@ def latency_sweep_fingerprint(
         allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
+
+
+def write_latency_sweep_csv(
+    rows: list[LatencySweepRow],
+    path: Path,
+    *,
+    software_version: str,
+    code_revision: str | None,
+    database_digest: str,
+    requested_cutoffs: list[int],
+    requested_latencies_ms: list[int],
+    stake: float,
+    max_opening_offset_ms: int | None,
+    max_reference_age_ms: int | None,
+    bootstrap_samples: int,
+    bootstrap_block_size: int,
+    seed: int,
+    minimum_roi_degradation: float,
+    minimum_entry_cost_increase_bps: float,
+) -> Path:
+    """Write deterministic aggregate latency-sweep rows with provenance."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fingerprint = latency_sweep_fingerprint(
+        rows,
+        software_version=software_version,
+        code_revision=code_revision,
+        database_digest=database_digest,
+        requested_cutoffs=requested_cutoffs,
+        requested_latencies_ms=requested_latencies_ms,
+        stake=stake,
+        max_opening_offset_ms=max_opening_offset_ms,
+        max_reference_age_ms=max_reference_age_ms,
+        bootstrap_samples=bootstrap_samples,
+        bootstrap_block_size=bootstrap_block_size,
+        seed=seed,
+        minimum_roi_degradation=minimum_roi_degradation,
+        minimum_entry_cost_increase_bps=minimum_entry_cost_increase_bps,
+    )
+    metadata = {
+        "schema_version": LATENCY_SWEEP_SCHEMA_VERSION,
+        "analysis_fingerprint": fingerprint,
+        "software_version": software_version,
+        "code_revision": code_revision or "",
+        "database_sha256": database_digest,
+        "requested_cutoffs": json.dumps(
+            sorted(set(requested_cutoffs)), separators=(",", ":")
+        ),
+        "requested_latencies_ms": json.dumps(
+            sorted(set(requested_latencies_ms)), separators=(",", ":")
+        ),
+        "stake": stake,
+        "max_opening_offset_ms": (
+            "" if max_opening_offset_ms is None else max_opening_offset_ms
+        ),
+        "max_reference_age_ms": (
+            "" if max_reference_age_ms is None else max_reference_age_ms
+        ),
+    }
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=LATENCY_SWEEP_FIELDS, lineterminator="\n"
+        )
+        writer.writeheader()
+        for row in sorted(
+            rows,
+            key=lambda item: (item.source_kind, item.cutoff, item.latency_ms),
+        ):
+            writer.writerow(metadata | asdict(row))
+    return path
 
 
 def write_stake_sweep_csv(
