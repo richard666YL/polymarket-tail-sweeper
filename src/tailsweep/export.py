@@ -100,6 +100,7 @@ STAKE_SWEEP_FIELDS = (
 )
 STAKE_SWEEP_SCHEMA_VERSION = 7
 STAKE_SWEEP_METADATA_FIELDS = STAKE_SWEEP_FIELDS[:10]
+LATENCY_SWEEP_FINGERPRINT_SCHEMA_VERSION = 1
 
 CALIBRATION_V1_FIELDS = [
     "schema_version",
@@ -279,6 +280,64 @@ def stake_sweep_fingerprint(
             "max_reference_age_ms": max_reference_age_ms,
         },
         "rows": serialized_rows,
+    }
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def latency_sweep_fingerprint(
+    rows: list[LatencySweepRow],
+    *,
+    software_version: str,
+    code_revision: str | None,
+    database_digest: str,
+    requested_cutoffs: list[int],
+    requested_latencies_ms: list[int],
+    stake: float,
+    max_opening_offset_ms: int | None,
+    max_reference_age_ms: int | None,
+    bootstrap_samples: int,
+    bootstrap_block_size: int,
+    seed: int,
+    minimum_roi_degradation: float,
+    minimum_entry_cost_increase_bps: float,
+    schema_version: int = LATENCY_SWEEP_FINGERPRINT_SCHEMA_VERSION,
+) -> str:
+    """Hash canonical latency-sweep inputs and aggregate paired results."""
+    if schema_version != LATENCY_SWEEP_FINGERPRINT_SCHEMA_VERSION:
+        raise ValueError(
+            f"unsupported latency fingerprint schema_version {schema_version}"
+        )
+    payload = {
+        "schema_version": schema_version,
+        "software_version": software_version,
+        "code_revision": code_revision,
+        "database_sha256": database_digest,
+        "parameters": {
+            "requested_cutoffs": sorted(set(requested_cutoffs)),
+            "requested_latencies_ms": sorted(set(requested_latencies_ms)),
+            "stake": stake,
+            "max_opening_offset_ms": max_opening_offset_ms,
+            "max_reference_age_ms": max_reference_age_ms,
+            "bootstrap_samples": bootstrap_samples,
+            "bootstrap_block_size": bootstrap_block_size,
+            "seed": seed,
+            "minimum_roi_degradation": minimum_roi_degradation,
+            "minimum_entry_cost_increase_bps": minimum_entry_cost_increase_bps,
+        },
+        "rows": [
+            asdict(row)
+            for row in sorted(
+                rows,
+                key=lambda item: (item.source_kind, item.cutoff, item.latency_ms),
+            )
+        ],
     }
     canonical = json.dumps(
         payload,
@@ -1470,8 +1529,14 @@ def verify_calibration_export(
 def write_latency_sweep_chart(
     rows: list[LatencySweepRow],
     path: Path,
+    *,
+    analysis_fingerprint: str | None = None,
 ) -> Path:
     """Render deterministic paired ROI effects across execution latencies."""
+    if analysis_fingerprint is not None and re.fullmatch(
+        r"[0-9a-f]{64}", analysis_fingerprint
+    ) is None:
+        raise ValueError("analysis_fingerprint must be 64 lowercase hex characters")
     path.parent.mkdir(parents=True, exist_ok=True)
     ordered = sorted(rows, key=lambda row: (row.source_kind, row.cutoff, row.latency_ms))
     plottable = [row for row in ordered if row.roi_delta is not None]
@@ -1480,12 +1545,14 @@ def write_latency_sweep_chart(
         "ROI change versus the minimum predeclared latency. Vertical bars are paired "
         "95% circular moving-block bootstrap intervals; all values are paper-trading."
     )
+    fingerprint = analysis_fingerprint or "not_recorded"
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{CHART_WIDTH}" '
             f'height="{STAKE_CHART_HEIGHT}" viewBox="0 0 {CHART_WIDTH} '
             f'{STAKE_CHART_HEIGHT}" role="img" '
+            f'data-analysis-fingerprint="{fingerprint}" '
             'aria-labelledby="latency-title latency-desc">'
         ),
         f'<title id="latency-title">{escape(title)}</title>',

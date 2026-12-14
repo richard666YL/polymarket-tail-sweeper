@@ -30,6 +30,7 @@ from .discovery import GammaClient, format_market
 from .export import (
     database_sha256,
     detect_code_revision,
+    latency_sweep_fingerprint,
     stake_sweep_fingerprint,
     verify_calibration_export,
     verify_stake_sweep_csv,
@@ -383,8 +384,32 @@ def main() -> None:
         )
         print(format_latency_sweep(rows))
         if args.export_svg:
-            export_path = write_latency_sweep_chart(rows, Path(args.export_svg))
-            print(f"exported={export_path}")
+            fingerprint = latency_sweep_fingerprint(
+                rows,
+                software_version=__version__,
+                code_revision=detect_code_revision(),
+                database_digest=database_sha256(settings.db_path),
+                requested_cutoffs=cutoffs,
+                requested_latencies_ms=latencies,
+                stake=args.stake,
+                max_opening_offset_ms=args.max_opening_offset_ms,
+                max_reference_age_ms=args.max_reference_age_ms,
+                bootstrap_samples=args.bootstrap_samples,
+                bootstrap_block_size=args.bootstrap_block_size,
+                seed=args.seed,
+                minimum_roi_degradation=(
+                    args.min_roi_degradation_bps / 10_000
+                ),
+                minimum_entry_cost_increase_bps=(
+                    args.min_entry_cost_increase_bps
+                ),
+            )
+            export_path = write_latency_sweep_chart(
+                rows,
+                Path(args.export_svg),
+                analysis_fingerprint=fingerprint,
+            )
+            print(f"exported={export_path} fingerprint={fingerprint}")
     elif args.command == "stake-sweep":
         cutoffs = [int(x.strip()) for x in args.cutoffs.split(",") if x.strip()]
         if not cutoffs or any(x <= 0 or x >= 300 for x in cutoffs):

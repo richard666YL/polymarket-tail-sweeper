@@ -35,6 +35,7 @@ from tailsweep.export import (
     analysis_fingerprint,
     database_sha256,
     detect_code_revision,
+    latency_sweep_fingerprint,
     stake_sweep_fingerprint,
     verify_calibration_export,
     verify_stake_sweep_csv,
@@ -487,14 +488,55 @@ class BacktestTests(unittest.TestCase):
             )
             latency_chart = Path(directory) / "latency_sweep.svg"
             repeated_latency_chart = Path(directory) / "latency_sweep_repeated.svg"
-            write_latency_sweep_chart(sweep, latency_chart)
-            write_latency_sweep_chart(repeated, repeated_latency_chart)
+            latency_fingerprint_kwargs = {
+                "software_version": "0.test",
+                "code_revision": "a" * 40,
+                "database_digest": database_sha256(path),
+                "requested_cutoffs": [60],
+                "requested_latencies_ms": [0, 200],
+                "stake": 25,
+                "max_opening_offset_ms": None,
+                "max_reference_age_ms": None,
+                "bootstrap_samples": 100,
+                "bootstrap_block_size": 2,
+                "seed": 42,
+                "minimum_roi_degradation": 0.005,
+                "minimum_entry_cost_increase_bps": 100.0,
+            }
+            latency_fingerprint = latency_sweep_fingerprint(
+                sweep, **latency_fingerprint_kwargs
+            )
+            reordered_latency_fingerprint = latency_sweep_fingerprint(
+                list(reversed(sweep)), **latency_fingerprint_kwargs
+            )
+            changed_latency_fingerprint = latency_sweep_fingerprint(
+                sweep,
+                **(latency_fingerprint_kwargs | {"stake": 26}),
+            )
+            self.assertEqual(latency_fingerprint, reordered_latency_fingerprint)
+            self.assertNotEqual(
+                latency_fingerprint, changed_latency_fingerprint
+            )
+            write_latency_sweep_chart(
+                sweep,
+                latency_chart,
+                analysis_fingerprint=latency_fingerprint,
+            )
+            write_latency_sweep_chart(
+                repeated,
+                repeated_latency_chart,
+                analysis_fingerprint=latency_fingerprint,
+            )
             self.assertEqual(
                 latency_chart.read_bytes(), repeated_latency_chart.read_bytes()
             )
             latency_chart_text = latency_chart.read_text(encoding="utf-8")
             ET.fromstring(latency_chart_text)
             self.assertIn("Execution-latency sensitivity", latency_chart_text)
+            self.assertIn(
+                f'data-analysis-fingerprint="{latency_fingerprint}"',
+                latency_chart_text,
+            )
             self.assertIn("Execution latency (ms)", latency_chart_text)
             self.assertIn("ROI delta vs baseline (bps)", latency_chart_text)
             self.assertIn("p_cost_up", latency_chart_text)
@@ -511,6 +553,12 @@ class BacktestTests(unittest.TestCase):
             )
             self.assertIn('data-bootstrap-samples="100"', latency_chart_text)
             self.assertNotIn("btc-updown-5m-1000", latency_chart_text)
+            with self.assertRaisesRegex(ValueError, "analysis_fingerprint"):
+                write_latency_sweep_chart(
+                    sweep,
+                    latency_chart,
+                    analysis_fingerprint="invalid",
+                )
 
             aligned_sweep = run_latency_sweep(
                 path,
