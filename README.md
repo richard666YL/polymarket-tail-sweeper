@@ -431,6 +431,16 @@ ROI 和单位入场成本增量的 95% 区间都使用配对 percentile bootstra
 
 两个导出和终端会共享同一个 64 位 `analysis_fingerprint`：CSV 每行及 SVG 根节点都保存该值，它确定性绑定软件版本、代码 revision、数据库 SHA-256、全部预声明参数和排序后的聚合结果；相同实验应产生相同指纹，任何已绑定输入或结果变化都会改变指纹。该标识方便 CSV、图表与运行记录对账，但不是数字签名，也不能证明数据库来源可信。导出仍是聚合摘要，不替代数据库快照或 commit provenance，也不能证明真实订单可按快照成交。
 
+延迟 CSV 可在另一环境独立检查字段、元数据、排序、区间/概率约束和 fingerprint；提供原始 SQLite 快照时还会核对数据库 SHA-256：
+
+```bash
+tailsweep verify-latency-export results/latency_sweep.csv
+tailsweep verify-latency-export results/latency_sweep.csv \
+  --database data/research-snapshot.db
+```
+
+成功时打印 fingerprint，以及数据库是 `verified` 还是 `not_checked`。列缺失、元数据不一致、结果被修改、非规范参数、重复或乱序行、指纹不匹配和数据库哈希不一致都会失败。验证不会重新运行回测、恢复市场级样本或证明文件来源可信；正式研究仍应保留对应数据库快照和 commit。
+
 该表是配对的 paper-trading 延迟敏感性分析，不包含真实成交，也不对共同样本之外的市场进行插值。延迟集合、两个经济门槛、区块长度与种子必须在查看结果前声明，不能事后选择最有利门槛。保留率只描述每个延迟情景中有多少可成交市场也出现在所有其他情景，并不判断缺失机制是否随机；低保留率提示配对结论适用范围较窄，高保留率也不能排除所有延迟同时缺失的市场。共同样本为零时 ROI、单位入场成本、差值区间与支持比例会显示 `n/a`；共同市场少于 20 个时仍应视为探索性结果，不能据此作盈利能力、执行成本或延迟效应稳定性的结论。
 
 ## 数据完整性与样本纳入

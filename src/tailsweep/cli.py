@@ -33,6 +33,7 @@ from .export import (
     latency_sweep_fingerprint,
     stake_sweep_fingerprint,
     verify_calibration_export,
+    verify_latency_sweep_csv,
     verify_stake_sweep_csv,
     verify_walk_forward_manifest,
     write_calibration_chart,
@@ -182,6 +183,13 @@ def _parser() -> argparse.ArgumentParser:
     verify_stake.add_argument(
         "--database", help="optional SQLite snapshot to compare by SHA-256"
     )
+    verify_latency = sub.add_parser(
+        "verify-latency-export", help="verify a deterministic latency-sweep CSV"
+    )
+    verify_latency.add_argument("csv", help="latency-sweep CSV path")
+    verify_latency.add_argument(
+        "--database", help="optional SQLite snapshot to compare by SHA-256"
+    )
     verify_calibration = sub.add_parser(
         "verify-calibration-export",
         help="verify a calibration CSV and its integrity manifest",
@@ -225,6 +233,20 @@ def main() -> None:
             raise SystemExit(f"verification_failed: {exc}") from exc
         database_status = "verified" if database_verified else "not_checked"
         print(f"stake_export_ok fingerprint={fingerprint} database={database_status}")
+        return
+    if args.command == "verify-latency-export":
+        try:
+            fingerprint, database_verified = verify_latency_sweep_csv(
+                Path(args.csv),
+                database_path=Path(args.database) if args.database else None,
+            )
+        except (TypeError, ValueError) as exc:
+            raise SystemExit(f"verification_failed: {exc}") from exc
+        database_status = "verified" if database_verified else "not_checked"
+        print(
+            f"latency_export_ok fingerprint={fingerprint} "
+            f"database={database_status}"
+        )
         return
     if args.command == "verify-export":
         try:

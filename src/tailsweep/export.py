@@ -137,6 +137,7 @@ LATENCY_SWEEP_FIELDS = [
     "bootstrap_block_size",
     "seed",
 ]
+LATENCY_SWEEP_METADATA_FIELDS = LATENCY_SWEEP_FIELDS[:10]
 
 CALIBRATION_V1_FIELDS = [
     "schema_version",
@@ -535,6 +536,285 @@ def _stake_csv_float(
     if not math.isfinite(parsed):
         raise ValueError(f"non-finite numeric field {field}")
     return parsed
+
+
+def verify_latency_sweep_csv(
+    path: Path, *, database_path: Path | None = None
+) -> tuple[str, bool]:
+    """Verify a latency-sweep CSV fingerprint and optional database snapshot."""
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if reader.fieldnames != LATENCY_SWEEP_FIELDS:
+                raise ValueError("latency-sweep CSV schema mismatch")
+            raw_rows = list(reader)
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise ValueError(f"cannot read latency-sweep CSV: {exc}") from exc
+    if not raw_rows:
+        raise ValueError("latency-sweep CSV has no result rows")
+    if any(
+        None in raw or any(value is None for value in raw.values())
+        for raw in raw_rows
+    ):
+        raise ValueError("latency-sweep CSV has malformed row width")
+
+    metadata = {
+        field: raw_rows[0][field] for field in LATENCY_SWEEP_METADATA_FIELDS
+    }
+    for row_number, raw in enumerate(raw_rows[1:], start=3):
+        if any(
+            raw[field] != metadata[field]
+            for field in LATENCY_SWEEP_METADATA_FIELDS
+        ):
+            raise ValueError(f"inconsistent provenance metadata at row {row_number}")
+
+    schema_version = _stake_csv_int(metadata["schema_version"], "schema_version")
+    if schema_version != LATENCY_SWEEP_SCHEMA_VERSION:
+        raise ValueError("unsupported latency-sweep schema_version")
+    fingerprint = metadata["analysis_fingerprint"]
+    if re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+        raise ValueError("invalid analysis_fingerprint")
+    database_digest = metadata["database_sha256"]
+    if re.fullmatch(r"[0-9a-f]{64}", database_digest) is None:
+        raise ValueError("invalid database_sha256")
+    if not metadata["software_version"]:
+        raise ValueError("software_version must not be empty")
+
+    try:
+        requested_cutoffs = json.loads(metadata["requested_cutoffs"])
+        requested_latencies = json.loads(metadata["requested_latencies_ms"])
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid requested cutoff/latency JSON") from exc
+    if (
+        not isinstance(requested_cutoffs, list)
+        or not requested_cutoffs
+        or any(
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or not 1 <= value < 300
+            for value in requested_cutoffs
+        )
+    ):
+        raise ValueError("requested_cutoffs must contain integers from 1 to 299")
+    if (
+        not isinstance(requested_latencies, list)
+        or not requested_latencies
+        or any(
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < 0
+            for value in requested_latencies
+        )
+    ):
+        raise ValueError("requested_latencies_ms must contain non-negative integers")
+    if metadata["requested_cutoffs"] != json.dumps(
+        sorted(set(requested_cutoffs)), separators=(",", ":")
+    ) or metadata["requested_latencies_ms"] != json.dumps(
+        sorted(set(requested_latencies)), separators=(",", ":")
+    ):
+        raise ValueError("requested cutoff/latency metadata is not canonical")
+
+    stake = _stake_csv_float(metadata["stake"], "stake")
+    max_opening_offset_ms = _stake_csv_int(
+        metadata["max_opening_offset_ms"],
+        "max_opening_offset_ms",
+        optional=True,
+    )
+    max_reference_age_ms = _stake_csv_int(
+        metadata["max_reference_age_ms"],
+        "max_reference_age_ms",
+        optional=True,
+    )
+    if stake is None or stake <= 0:
+        raise ValueError("stake must be positive")
+    if max_opening_offset_ms is not None and max_opening_offset_ms < 0:
+        raise ValueError("max_opening_offset_ms must be non-negative")
+    if max_reference_age_ms is not None and max_reference_age_ms < 0:
+        raise ValueError("max_reference_age_ms must be non-negative")
+
+    parsed_rows = [
+        LatencySweepRow(
+            source_kind=raw["source_kind"],
+            cutoff=_stake_csv_int(raw["cutoff"], "cutoff"),
+            latency_ms=_stake_csv_int(raw["latency_ms"], "latency_ms"),
+            eligible_at_latency=_stake_csv_int(
+                raw["eligible_at_latency"], "eligible_at_latency"
+            ),
+            common_markets=_stake_csv_int(raw["common_markets"], "common_markets"),
+            common_retention_rate=_stake_csv_float(
+                raw["common_retention_rate"],
+                "common_retention_rate",
+                optional=True,
+            ),
+            entry_cost_per_share=_stake_csv_float(
+                raw["entry_cost_per_share"], "entry_cost_per_share", optional=True
+            ),
+            entry_cost_delta_bps=_stake_csv_float(
+                raw["entry_cost_delta_bps"], "entry_cost_delta_bps", optional=True
+            ),
+            entry_cost_delta_ci_low=_stake_csv_float(
+                raw["entry_cost_delta_ci_low"],
+                "entry_cost_delta_ci_low",
+                optional=True,
+            ),
+            entry_cost_delta_ci_high=_stake_csv_float(
+                raw["entry_cost_delta_ci_high"],
+                "entry_cost_delta_ci_high",
+                optional=True,
+            ),
+            minimum_entry_cost_increase_bps=_stake_csv_float(
+                raw["minimum_entry_cost_increase_bps"],
+                "minimum_entry_cost_increase_bps",
+            ),
+            entry_cost_increase_probability=_stake_csv_float(
+                raw["entry_cost_increase_probability"],
+                "entry_cost_increase_probability",
+                optional=True,
+            ),
+            spent=_stake_csv_float(raw["spent"], "spent"),
+            pnl=_stake_csv_float(raw["pnl"], "pnl"),
+            roi=_stake_csv_float(raw["roi"], "roi", optional=True),
+            baseline_latency_ms=_stake_csv_int(
+                raw["baseline_latency_ms"], "baseline_latency_ms"
+            ),
+            roi_delta=_stake_csv_float(
+                raw["roi_delta"], "roi_delta", optional=True
+            ),
+            roi_delta_ci_low=_stake_csv_float(
+                raw["roi_delta_ci_low"], "roi_delta_ci_low", optional=True
+            ),
+            roi_delta_ci_high=_stake_csv_float(
+                raw["roi_delta_ci_high"], "roi_delta_ci_high", optional=True
+            ),
+            minimum_roi_degradation=_stake_csv_float(
+                raw["minimum_roi_degradation"], "minimum_roi_degradation"
+            ),
+            degradation_probability=_stake_csv_float(
+                raw["degradation_probability"],
+                "degradation_probability",
+                optional=True,
+            ),
+            bootstrap_samples=_stake_csv_int(
+                raw["bootstrap_samples"], "bootstrap_samples"
+            ),
+            bootstrap_block_size=_stake_csv_int(
+                raw["bootstrap_block_size"], "bootstrap_block_size"
+            ),
+            seed=_stake_csv_int(raw["seed"], "seed"),
+        )
+        for raw in raw_rows
+    ]
+
+    first = parsed_rows[0]
+    expected_key: tuple[str, int, int] | None = None
+    probability_fields = (
+        "common_retention_rate",
+        "entry_cost_increase_probability",
+        "degradation_probability",
+    )
+    for row_number, row in enumerate(parsed_rows, start=2):
+        key = (row.source_kind, row.cutoff, row.latency_ms)
+        if not row.source_kind:
+            raise ValueError(f"empty source_kind at row {row_number}")
+        if row.cutoff not in requested_cutoffs or row.latency_ms not in requested_latencies:
+            raise ValueError(f"row outside requested grid at row {row_number}")
+        if expected_key is not None and key <= expected_key:
+            raise ValueError(
+                f"latency rows are not strictly sorted and unique at row {row_number}"
+            )
+        expected_key = key
+        if row.eligible_at_latency < 0 or not 0 <= row.common_markets <= row.eligible_at_latency:
+            raise ValueError(f"invalid market counts at row {row_number}")
+        expected_retention = (
+            None
+            if row.eligible_at_latency == 0
+            else row.common_markets / row.eligible_at_latency
+        )
+        if (
+            expected_retention is None
+            and row.common_retention_rate is not None
+        ) or (
+            expected_retention is not None
+            and (
+                row.common_retention_rate is None
+                or not math.isclose(
+                    row.common_retention_rate,
+                    expected_retention,
+                    rel_tol=1e-12,
+                    abs_tol=1e-12,
+                )
+            )
+        ):
+            raise ValueError(f"invalid common_retention_rate at row {row_number}")
+        for field in probability_fields:
+            value = getattr(row, field)
+            if value is not None and not 0 <= value <= 1:
+                raise ValueError(f"invalid {field} at row {row_number}")
+        if row.spent < 0 or row.bootstrap_samples <= 0 or row.bootstrap_block_size <= 0:
+            raise ValueError(f"invalid non-negative configuration at row {row_number}")
+        if (
+            row.minimum_roi_degradation < 0
+            or row.minimum_entry_cost_increase_bps < 0
+        ):
+            raise ValueError(f"invalid economic hurdle at row {row_number}")
+        if row.baseline_latency_ms != min(requested_latencies):
+            raise ValueError(f"invalid baseline latency at row {row_number}")
+        if (
+            row.bootstrap_samples != first.bootstrap_samples
+            or row.bootstrap_block_size != first.bootstrap_block_size
+            or row.seed != first.seed
+            or row.minimum_roi_degradation != first.minimum_roi_degradation
+            or row.minimum_entry_cost_increase_bps
+            != first.minimum_entry_cost_increase_bps
+        ):
+            raise ValueError(f"inconsistent experiment configuration at row {row_number}")
+        for value, low, high, name in (
+            (
+                row.entry_cost_delta_bps,
+                row.entry_cost_delta_ci_low,
+                row.entry_cost_delta_ci_high,
+                "entry-cost interval",
+            ),
+            (row.roi_delta, row.roi_delta_ci_low, row.roi_delta_ci_high, "ROI interval"),
+        ):
+            interval_presence = (value is not None, low is not None, high is not None)
+            if any(interval_presence) and not all(interval_presence):
+                raise ValueError(f"incomplete {name} at row {row_number}")
+            if all(interval_presence) and not low <= value <= high:
+                raise ValueError(f"invalid {name} at row {row_number}")
+
+    if {row.cutoff for row in parsed_rows} != set(requested_cutoffs) or {
+        row.latency_ms for row in parsed_rows
+    } != set(requested_latencies):
+        raise ValueError("export rows do not cover the requested grid")
+    calculated = latency_sweep_fingerprint(
+        parsed_rows,
+        software_version=metadata["software_version"],
+        code_revision=metadata["code_revision"] or None,
+        database_digest=database_digest,
+        requested_cutoffs=requested_cutoffs,
+        requested_latencies_ms=requested_latencies,
+        stake=stake,
+        max_opening_offset_ms=max_opening_offset_ms,
+        max_reference_age_ms=max_reference_age_ms,
+        bootstrap_samples=first.bootstrap_samples,
+        bootstrap_block_size=first.bootstrap_block_size,
+        seed=first.seed,
+        minimum_roi_degradation=first.minimum_roi_degradation,
+        minimum_entry_cost_increase_bps=first.minimum_entry_cost_increase_bps,
+    )
+    if not hmac.compare_digest(fingerprint, calculated):
+        raise ValueError("analysis_fingerprint mismatch")
+
+    database_verified = database_path is not None
+    if database_path is not None:
+        try:
+            observed_database_digest = database_sha256(database_path)
+        except OSError as exc:
+            raise ValueError(f"cannot read database snapshot: {exc}") from exc
+        if not hmac.compare_digest(database_digest, observed_database_digest):
+            raise ValueError("database_sha256 mismatch")
+    return fingerprint, database_verified
 
 
 def verify_stake_sweep_csv(

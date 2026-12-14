@@ -38,6 +38,7 @@ from tailsweep.export import (
     latency_sweep_fingerprint,
     stake_sweep_fingerprint,
     verify_calibration_export,
+    verify_latency_sweep_csv,
     verify_stake_sweep_csv,
     verify_walk_forward_manifest,
     write_calibration_chart,
@@ -532,7 +533,9 @@ class BacktestTests(unittest.TestCase):
                 latency_csv.read_bytes(), repeated_latency_csv.read_bytes()
             )
             with latency_csv.open(encoding="utf-8", newline="") as handle:
-                latency_export_rows = list(csv.DictReader(handle))
+                latency_reader = csv.DictReader(handle)
+                latency_fieldnames = latency_reader.fieldnames
+                latency_export_rows = list(latency_reader)
             self.assertEqual(len(latency_export_rows), len(sweep))
             self.assertTrue(
                 all(
@@ -547,6 +550,38 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("entry_cost_delta_ci_low", latency_export_rows[0])
             self.assertIn("degradation_probability", latency_export_rows[0])
             self.assertNotIn("slug", latency_export_rows[0])
+            verified_latency_fingerprint, latency_database_verified = (
+                verify_latency_sweep_csv(latency_csv)
+            )
+            self.assertEqual(verified_latency_fingerprint, latency_fingerprint)
+            self.assertFalse(latency_database_verified)
+            verified_latency_fingerprint, latency_database_verified = (
+                verify_latency_sweep_csv(latency_csv, database_path=path)
+            )
+            self.assertEqual(verified_latency_fingerprint, latency_fingerprint)
+            self.assertTrue(latency_database_verified)
+
+            tampered_latency_csv = Path(directory) / "latency_sweep_tampered.csv"
+            tampered_latency_rows = [row.copy() for row in latency_export_rows]
+            tampered_latency_rows[0]["pnl"] = "999"
+            self.assertIsNotNone(latency_fieldnames)
+            with tampered_latency_csv.open(
+                "w", encoding="utf-8", newline=""
+            ) as handle:
+                writer = csv.DictWriter(
+                    handle, fieldnames=latency_fieldnames, lineterminator="\n"
+                )
+                writer.writeheader()
+                writer.writerows(tampered_latency_rows)
+            with self.assertRaisesRegex(ValueError, "analysis_fingerprint mismatch"):
+                verify_latency_sweep_csv(tampered_latency_csv)
+
+            mismatched_database = Path(directory) / "mismatched.db"
+            mismatched_database.write_bytes(b"different snapshot")
+            with self.assertRaisesRegex(ValueError, "database_sha256 mismatch"):
+                verify_latency_sweep_csv(
+                    latency_csv, database_path=mismatched_database
+                )
             write_latency_sweep_chart(
                 sweep,
                 latency_chart,
