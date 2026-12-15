@@ -136,7 +136,7 @@ LATENCY_SWEEP_V1_FIELDS = [
     "bootstrap_block_size",
     "seed",
 ]
-LATENCY_SWEEP_FIELDS = (
+LATENCY_SWEEP_V2_FIELDS = (
     LATENCY_SWEEP_V1_FIELDS[:16]
     + [
         "mean_stake_utilization",
@@ -146,7 +146,15 @@ LATENCY_SWEEP_FIELDS = (
     ]
     + LATENCY_SWEEP_V1_FIELDS[16:]
 )
-LATENCY_SWEEP_SCHEMA_VERSION = 2
+LATENCY_SWEEP_FIELDS = (
+    LATENCY_SWEEP_V2_FIELDS[:20]
+    + [
+        "minimum_stake_utilization_decline",
+        "stake_utilization_decline_probability",
+    ]
+    + LATENCY_SWEEP_V2_FIELDS[20:]
+)
+LATENCY_SWEEP_SCHEMA_VERSION = 3
 LATENCY_SWEEP_METADATA_FIELDS = LATENCY_SWEEP_FIELDS[:10]
 
 CALIBRATION_V1_FIELDS = [
@@ -354,10 +362,11 @@ def latency_sweep_fingerprint(
     seed: int,
     minimum_roi_degradation: float,
     minimum_entry_cost_increase_bps: float,
+    minimum_stake_utilization_decline: float,
     schema_version: int = LATENCY_SWEEP_SCHEMA_VERSION,
 ) -> str:
     """Hash canonical latency-sweep inputs and aggregate paired results."""
-    if schema_version not in {1, LATENCY_SWEEP_SCHEMA_VERSION}:
+    if schema_version not in {1, 2, LATENCY_SWEEP_SCHEMA_VERSION}:
         raise ValueError(
             f"unsupported latency fingerprint schema_version {schema_version}"
         )
@@ -367,29 +376,37 @@ def latency_sweep_fingerprint(
         key=lambda item: (item.source_kind, item.cutoff, item.latency_ms),
     ):
         serialized = asdict(row)
+        if schema_version <= 2:
+            serialized.pop("minimum_stake_utilization_decline")
+            serialized.pop("stake_utilization_decline_probability")
         if schema_version == 1:
             serialized.pop("mean_stake_utilization")
             serialized.pop("stake_utilization_delta")
             serialized.pop("stake_utilization_delta_ci_low")
             serialized.pop("stake_utilization_delta_ci_high")
         serialized_rows.append(serialized)
+    parameters = {
+        "requested_cutoffs": sorted(set(requested_cutoffs)),
+        "requested_latencies_ms": sorted(set(requested_latencies_ms)),
+        "stake": stake,
+        "max_opening_offset_ms": max_opening_offset_ms,
+        "max_reference_age_ms": max_reference_age_ms,
+        "bootstrap_samples": bootstrap_samples,
+        "bootstrap_block_size": bootstrap_block_size,
+        "seed": seed,
+        "minimum_roi_degradation": minimum_roi_degradation,
+        "minimum_entry_cost_increase_bps": minimum_entry_cost_increase_bps,
+    }
+    if schema_version >= 3:
+        parameters["minimum_stake_utilization_decline"] = (
+            minimum_stake_utilization_decline
+        )
     payload = {
         "schema_version": schema_version,
         "software_version": software_version,
         "code_revision": code_revision,
         "database_sha256": database_digest,
-        "parameters": {
-            "requested_cutoffs": sorted(set(requested_cutoffs)),
-            "requested_latencies_ms": sorted(set(requested_latencies_ms)),
-            "stake": stake,
-            "max_opening_offset_ms": max_opening_offset_ms,
-            "max_reference_age_ms": max_reference_age_ms,
-            "bootstrap_samples": bootstrap_samples,
-            "bootstrap_block_size": bootstrap_block_size,
-            "seed": seed,
-            "minimum_roi_degradation": minimum_roi_degradation,
-            "minimum_entry_cost_increase_bps": minimum_entry_cost_increase_bps,
-        },
+        "parameters": parameters,
         "rows": serialized_rows,
     }
     canonical = json.dumps(
@@ -419,6 +436,7 @@ def write_latency_sweep_csv(
     seed: int,
     minimum_roi_degradation: float,
     minimum_entry_cost_increase_bps: float,
+    minimum_stake_utilization_decline: float,
 ) -> Path:
     """Write deterministic aggregate latency-sweep rows with provenance."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -437,6 +455,7 @@ def write_latency_sweep_csv(
         seed=seed,
         minimum_roi_degradation=minimum_roi_degradation,
         minimum_entry_cost_increase_bps=minimum_entry_cost_increase_bps,
+        minimum_stake_utilization_decline=minimum_stake_utilization_decline,
     )
     metadata = {
         "schema_version": LATENCY_SWEEP_SCHEMA_VERSION,
@@ -563,6 +582,8 @@ def verify_latency_sweep_csv(
             reader = csv.DictReader(handle)
             if reader.fieldnames == LATENCY_SWEEP_FIELDS:
                 csv_schema_version = LATENCY_SWEEP_SCHEMA_VERSION
+            elif reader.fieldnames == LATENCY_SWEEP_V2_FIELDS:
+                csv_schema_version = 2
             elif reader.fieldnames == LATENCY_SWEEP_V1_FIELDS:
                 csv_schema_version = 1
             else:
@@ -702,6 +723,23 @@ def verify_latency_sweep_csv(
                 if csv_schema_version >= 2
                 else None
             ),
+            minimum_stake_utilization_decline=(
+                _stake_csv_float(
+                    raw["minimum_stake_utilization_decline"],
+                    "minimum_stake_utilization_decline",
+                )
+                if csv_schema_version >= 3
+                else 0.0
+            ),
+            stake_utilization_decline_probability=(
+                _stake_csv_float(
+                    raw["stake_utilization_decline_probability"],
+                    "stake_utilization_decline_probability",
+                    optional=True,
+                )
+                if csv_schema_version >= 3
+                else None
+            ),
             entry_cost_per_share=_stake_csv_float(
                 raw["entry_cost_per_share"], "entry_cost_per_share", optional=True
             ),
@@ -765,6 +803,7 @@ def verify_latency_sweep_csv(
     expected_key: tuple[str, int, int] | None = None
     probability_fields = (
         "common_retention_rate",
+        "stake_utilization_decline_probability",
         "entry_cost_increase_probability",
         "degradation_probability",
     )
@@ -808,6 +847,8 @@ def verify_latency_sweep_csv(
                 raise ValueError(f"invalid {field} at row {row_number}")
         if row.mean_stake_utilization is not None and not 0 <= row.mean_stake_utilization <= 1:
             raise ValueError(f"invalid mean_stake_utilization at row {row_number}")
+        if not 0 <= row.minimum_stake_utilization_decline <= 1:
+            raise ValueError(f"invalid stake-utilization hurdle at row {row_number}")
         if row.spent < 0 or row.bootstrap_samples <= 0 or row.bootstrap_block_size <= 0:
             raise ValueError(f"invalid non-negative configuration at row {row_number}")
         if (
@@ -824,6 +865,8 @@ def verify_latency_sweep_csv(
             or row.minimum_roi_degradation != first.minimum_roi_degradation
             or row.minimum_entry_cost_increase_bps
             != first.minimum_entry_cost_increase_bps
+            or row.minimum_stake_utilization_decline
+            != first.minimum_stake_utilization_decline
         ):
             raise ValueError(f"inconsistent experiment configuration at row {row_number}")
         for value, low, high, name in (
@@ -866,6 +909,9 @@ def verify_latency_sweep_csv(
         seed=first.seed,
         minimum_roi_degradation=first.minimum_roi_degradation,
         minimum_entry_cost_increase_bps=first.minimum_entry_cost_increase_bps,
+        minimum_stake_utilization_decline=(
+            first.minimum_stake_utilization_decline
+        ),
         schema_version=schema_version,
     )
     if not hmac.compare_digest(fingerprint, calculated):
@@ -2179,6 +2225,11 @@ def write_latency_sweep_chart(
                 f"[{row.stake_utilization_delta_ci_low:.1%}, "
                 f"{row.stake_utilization_delta_ci_high:.1%}]"
             )
+            p_use_down = (
+                "n/a"
+                if row.stake_utilization_decline_probability is None
+                else f"{row.stake_utilization_decline_probability:.3f}"
+            )
             entry_cost = (
                 "n/a" if row.entry_cost_per_share is None else f"{row.entry_cost_per_share:.4f}"
             )
@@ -2206,7 +2257,9 @@ def write_latency_sweep_chart(
                 f"ROI delta {row.roi_delta * 10_000:.1f} bps; 95% CI "
                 f"[{low * 10_000:.1f}, {high * 10_000:.1f}] bps; common markets "
                 f"{row.common_markets}; stake use {stake_use}; use delta "
-                f"{stake_use_delta}; use-delta 95% CI {stake_use_ci}; entry cost "
+                f"{stake_use_delta}; use-delta 95% CI {stake_use_ci}; p_use_down "
+                f"{p_use_down} beyond "
+                f"{row.minimum_stake_utilization_decline * 100:g} pp; entry cost "
                 f"{entry_cost}; entry delta "
                 f"{entry_delta}; entry-delta 95% CI {entry_ci}; p_cost_up {p_cost} "
                 f"above {row.minimum_entry_cost_increase_bps:g} bps; p_degrade "
@@ -2225,6 +2278,10 @@ def write_latency_sweep_chart(
                         f'{row.stake_utilization_delta_ci_low:.12g}" '
                         f'data-stake-use-delta-ci-high="'
                         f'{row.stake_utilization_delta_ci_high:.12g}" '
+                        f'data-stake-use-decline-hurdle-pp="'
+                        f'{row.minimum_stake_utilization_decline * 100:.12g}" '
+                        f'data-stake-use-decline-probability="'
+                        f'{row.stake_utilization_decline_probability:.12g}" '
                         f'data-entry-cost-delta-bps="{row.entry_cost_delta_bps:.12g}" '
                         f'data-entry-cost-increase-probability="'
                         f'{row.entry_cost_increase_probability:.12g}" '

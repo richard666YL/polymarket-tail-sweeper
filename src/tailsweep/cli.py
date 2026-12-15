@@ -99,6 +99,9 @@ def _parser() -> argparse.ArgumentParser:
     latency_sweep.add_argument(
         "--min-entry-cost-increase-bps", type=float, default=0.0
     )
+    latency_sweep.add_argument(
+        "--min-stake-utilization-decline-pp", type=float, default=0.0
+    )
     latency_sweep.add_argument("--max-opening-offset-ms", type=int)
     latency_sweep.add_argument("--max-reference-age-ms", type=int)
     latency_sweep.add_argument(
@@ -393,6 +396,13 @@ def main() -> None:
             raise SystemExit(
                 "--min-entry-cost-increase-bps must be finite and non-negative"
             )
+        if (
+            not math.isfinite(args.min_stake_utilization_decline_pp)
+            or not 0 <= args.min_stake_utilization_decline_pp <= 100
+        ):
+            raise SystemExit(
+                "--min-stake-utilization-decline-pp must be between 0 and 100"
+            )
         if args.max_reference_age_ms is not None and args.max_reference_age_ms < 0:
             raise SystemExit("--max-reference-age-ms must be non-negative")
         rows = run_latency_sweep(
@@ -405,6 +415,9 @@ def main() -> None:
             seed=args.seed,
             minimum_roi_degradation=(args.min_roi_degradation_bps / 10_000),
             minimum_entry_cost_increase_bps=args.min_entry_cost_increase_bps,
+            minimum_stake_utilization_decline=(
+                args.min_stake_utilization_decline_pp / 100
+            ),
             max_opening_offset_ms=args.max_opening_offset_ms,
             max_reference_age_ms=args.max_reference_age_ms,
         )
@@ -427,6 +440,9 @@ def main() -> None:
                 ),
                 "minimum_entry_cost_increase_bps": (
                     args.min_entry_cost_increase_bps
+                ),
+                "minimum_stake_utilization_decline": (
+                    args.min_stake_utilization_decline_pp / 100
                 ),
             }
             fingerprint = latency_sweep_fingerprint(rows, **export_kwargs)

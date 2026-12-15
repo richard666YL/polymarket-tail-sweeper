@@ -236,6 +236,8 @@ class LatencySweepRow:
     stake_utilization_delta: float | None
     stake_utilization_delta_ci_low: float | None
     stake_utilization_delta_ci_high: float | None
+    minimum_stake_utilization_decline: float
+    stake_utilization_decline_probability: float | None
     entry_cost_per_share: float | None
     entry_cost_delta_bps: float | None
     entry_cost_delta_ci_low: float | None
@@ -747,6 +749,7 @@ def run_latency_sweep(
     seed: int = 1729,
     minimum_roi_degradation: float = 0.0,
     minimum_entry_cost_increase_bps: float = 0.0,
+    minimum_stake_utilization_decline: float = 0.0,
     max_opening_offset_ms: int | None = None,
     max_reference_age_ms: int | None = None,
 ) -> list[LatencySweepRow]:
@@ -769,6 +772,11 @@ def run_latency_sweep(
         raise ValueError(
             "minimum_entry_cost_increase_bps must be finite and non-negative"
         )
+    if (
+        not math.isfinite(minimum_stake_utilization_decline)
+        or not 0 <= minimum_stake_utilization_decline <= 1
+    ):
+        raise ValueError("minimum_stake_utilization_decline must be between 0 and 1")
 
     baseline_latency = latencies[0]
     runs = {
@@ -836,7 +844,8 @@ def run_latency_sweep(
                     (
                         stake_utilization_delta_ci_low,
                         stake_utilization_delta_ci_high,
-                    ) = _bootstrap_mean(
+                        stake_utilization_decline_probability,
+                    ) = _bootstrap_mean_with_decline_probability(
                         utilization_differences,
                         samples=bootstrap_samples,
                         confidence=0.95,
@@ -845,6 +854,7 @@ def run_latency_sweep(
                             f"{seed}:{source}:{cutoff}:{latency}:"
                             "latency-stake-use-delta"
                         ),
+                        threshold=minimum_stake_utilization_decline,
                     )
                     entry_cost = _entry_cost_per_share(common_results)
                     baseline_entry_cost = _entry_cost_per_share(baseline_results)
@@ -871,6 +881,7 @@ def run_latency_sweep(
                     stake_utilization_delta = None
                     stake_utilization_delta_ci_low = None
                     stake_utilization_delta_ci_high = None
+                    stake_utilization_decline_probability = None
                     entry_cost = entry_cost_delta = None
                     entry_cost_delta_ci_low = entry_cost_delta_ci_high = None
                     entry_cost_increase_probability = None
@@ -915,6 +926,12 @@ def run_latency_sweep(
                         ),
                         stake_utilization_delta_ci_high=(
                             stake_utilization_delta_ci_high
+                        ),
+                        minimum_stake_utilization_decline=(
+                            minimum_stake_utilization_decline
+                        ),
+                        stake_utilization_decline_probability=(
+                            stake_utilization_decline_probability
                         ),
                         entry_cost_per_share=entry_cost,
                         entry_cost_delta_bps=entry_cost_delta,
@@ -3293,7 +3310,7 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
     lines = [
         (
             "source  cutoff  latency  eligible  common  retained  common_pnl  "
-            "common_roi  stake_use  use_delta  use_delta_95%_ci  entry_cost  "
+            "common_roi  stake_use  use_delta  use_delta_95%_ci  p_use_down  entry_cost  "
             "entry_delta_bps  entry_delta_95%_ci  "
             "p_cost_up  delta_vs_base          delta_95%_ci  p_degrade"
         )
@@ -3330,6 +3347,11 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             and row.stake_utilization_delta_ci_high is not None
             else "[    n/a,     n/a]"
         )
+        stake_utilization_decline_probability = (
+            f"{row.stake_utilization_decline_probability:>10.1%}"
+            if row.stake_utilization_decline_probability is not None
+            else f"{'n/a':>10}"
+        )
         degradation_probability = (
             f"{row.degradation_probability:>9.1%}"
             if row.degradation_probability is not None
@@ -3361,7 +3383,8 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             f"{row.source_kind:<8} {row.cutoff:>4}s  {row.latency_ms:>6}ms  "
             f"{row.eligible_at_latency:>8}  {row.common_markets:>6}  "
             f"{retention}  {row.pnl:>10.2f}  {roi}  {stake_utilization}  "
-            f"{stake_utilization_delta}  {stake_utilization_delta_ci}  {entry_cost}  "
+            f"{stake_utilization_delta}  {stake_utilization_delta_ci}  "
+            f"{stake_utilization_decline_probability}  {entry_cost}  "
             f"{entry_cost_delta}  {entry_cost_delta_ci}  "
             f"{entry_cost_increase_probability}  {delta}  {delta_ci}  "
             f"{degradation_probability}"
@@ -3404,14 +3427,19 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
         entry_cost_increase_bps = sorted(
             {row.minimum_entry_cost_increase_bps for row in rows}
         )
+        stake_utilization_decline_pp = sorted(
+            {row.minimum_stake_utilization_decline * 100 for row in rows}
+        )
         lines.append(
             "Paired ROI/entry-cost/stake-use delta bootstrap: baseline_ms="
             f"{baselines}, samples={samples}, block_sizes={block_sizes}, seeds={seeds}; "
             f"entry_cost_increase_hurdle_bps={entry_cost_increase_bps}; "
+            f"stake_utilization_decline_hurdle_pp={stake_utilization_decline_pp}; "
             f"degradation_hurdle_bps={degradation_bps}; ordered resampling unit=market "
-            "slug. p_cost_up and p_degrade are the shares of paired resamples whose "
-            "entry-cost increase and baseline-minus-current ROI respectively strictly "
-            "exceed their predeclared hurdles."
+            "slug. p_use_down, p_cost_up and p_degrade are the shares of paired "
+            "resamples whose stake-use decline, entry-cost increase and "
+            "baseline-minus-current ROI respectively strictly exceed their predeclared "
+            "hurdles; they are not p-values."
         )
     return "\n".join(lines)
 

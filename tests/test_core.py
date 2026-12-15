@@ -409,6 +409,7 @@ class BacktestTests(unittest.TestCase):
                 seed=42,
                 minimum_roi_degradation=0.005,
                 minimum_entry_cost_increase_bps=100.0,
+                minimum_stake_utilization_decline=0.1,
             )
             repeated = run_latency_sweep(
                 path,
@@ -420,6 +421,7 @@ class BacktestTests(unittest.TestCase):
                 seed=42,
                 minimum_roi_degradation=0.005,
                 minimum_entry_cost_increase_bps=100.0,
+                minimum_stake_utilization_decline=0.1,
             )
             self.assertEqual(sweep, repeated)
             official_sweep = [row for row in sweep if row.source_kind == "official"]
@@ -435,6 +437,15 @@ class BacktestTests(unittest.TestCase):
             self.assertLess(official_sweep[1].mean_stake_utilization, 0.5)
             self.assertEqual(official_sweep[0].stake_utilization_delta, 0.0)
             self.assertLess(official_sweep[1].stake_utilization_delta, 0.0)
+            self.assertEqual(
+                official_sweep[0].minimum_stake_utilization_decline, 0.1
+            )
+            self.assertEqual(
+                official_sweep[0].stake_utilization_decline_probability, 0.0
+            )
+            self.assertEqual(
+                official_sweep[1].stake_utilization_decline_probability, 1.0
+            )
             for row in official_sweep:
                 self.assertAlmostEqual(
                     row.stake_utilization_delta_ci_low,
@@ -491,6 +502,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("entry_cost", sweep_report)
             self.assertIn("stake_use", sweep_report)
             self.assertIn("use_delta_95%_ci", sweep_report)
+            self.assertIn("p_use_down", sweep_report)
             self.assertIn("Execution depth", sweep_report)
             self.assertIn("entry_delta_bps", sweep_report)
             self.assertIn("entry_delta_95%_ci", sweep_report)
@@ -505,6 +517,9 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("degradation_hurdle_bps=[50.0]", sweep_report)
             self.assertIn(
                 "entry_cost_increase_hurdle_bps=[100.0]", sweep_report
+            )
+            self.assertIn(
+                "stake_utilization_decline_hurdle_pp=[10.0]", sweep_report
             )
             latency_chart = Path(directory) / "latency_sweep.svg"
             repeated_latency_chart = Path(directory) / "latency_sweep_repeated.svg"
@@ -524,6 +539,7 @@ class BacktestTests(unittest.TestCase):
                 "seed": 42,
                 "minimum_roi_degradation": 0.005,
                 "minimum_entry_cost_increase_bps": 100.0,
+                "minimum_stake_utilization_decline": 0.1,
             }
             latency_fingerprint = latency_sweep_fingerprint(
                 sweep, **latency_fingerprint_kwargs
@@ -561,13 +577,16 @@ class BacktestTests(unittest.TestCase):
                     for row in latency_export_rows
                 )
             )
-            self.assertEqual(latency_export_rows[0]["schema_version"], "2")
+            self.assertEqual(latency_export_rows[0]["schema_version"], "3")
             self.assertEqual(
                 latency_export_rows[0]["requested_latencies_ms"], "[0,200]"
             )
             self.assertIn("entry_cost_delta_ci_low", latency_export_rows[0])
             self.assertIn("mean_stake_utilization", latency_export_rows[0])
             self.assertIn("stake_utilization_delta_ci_low", latency_export_rows[0])
+            self.assertIn(
+                "stake_utilization_decline_probability", latency_export_rows[0]
+            )
             self.assertIn("degradation_probability", latency_export_rows[0])
             self.assertNotIn("slug", latency_export_rows[0])
             verified_latency_fingerprint, latency_database_verified = (
@@ -582,27 +601,64 @@ class BacktestTests(unittest.TestCase):
             self.assertTrue(latency_database_verified)
             self.assertIsNotNone(latency_fieldnames)
 
-            legacy_latency_csv = Path(directory) / "latency_sweep_v1.csv"
-            legacy_latency_fingerprint = latency_sweep_fingerprint(
-                sweep, **latency_fingerprint_kwargs, schema_version=1
-            )
+            v3_latency_fields = {
+                "minimum_stake_utilization_decline",
+                "stake_utilization_decline_probability",
+            }
             v2_latency_fields = {
                 "mean_stake_utilization",
                 "stake_utilization_delta",
                 "stake_utilization_delta_ci_low",
                 "stake_utilization_delta_ci_high",
             }
+
+            legacy_v2_csv = Path(directory) / "latency_sweep_v2.csv"
+            legacy_v2_fingerprint = latency_sweep_fingerprint(
+                sweep, **latency_fingerprint_kwargs, schema_version=2
+            )
+            legacy_v2_fieldnames = [
+                field for field in latency_fieldnames if field not in v3_latency_fields
+            ]
+            legacy_v2_rows = []
+            for exported_row in latency_export_rows:
+                legacy_row = {
+                    field: value
+                    for field, value in exported_row.items()
+                    if field not in v3_latency_fields
+                }
+                legacy_row["schema_version"] = "2"
+                legacy_row["analysis_fingerprint"] = legacy_v2_fingerprint
+                legacy_v2_rows.append(legacy_row)
+            with legacy_v2_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(
+                    handle,
+                    fieldnames=legacy_v2_fieldnames,
+                    lineterminator="\n",
+                )
+                writer.writeheader()
+                writer.writerows(legacy_v2_rows)
+            verified_legacy_v2_fingerprint, _ = verify_latency_sweep_csv(
+                legacy_v2_csv
+            )
+            self.assertEqual(
+                verified_legacy_v2_fingerprint, legacy_v2_fingerprint
+            )
+
+            legacy_latency_csv = Path(directory) / "latency_sweep_v1.csv"
+            legacy_latency_fingerprint = latency_sweep_fingerprint(
+                sweep, **latency_fingerprint_kwargs, schema_version=1
+            )
             legacy_latency_fieldnames = [
                 field
                 for field in latency_fieldnames
-                if field not in v2_latency_fields
+                if field not in v2_latency_fields | v3_latency_fields
             ]
             legacy_latency_rows = []
             for exported_row in latency_export_rows:
                 legacy_row = {
                     field: value
                     for field, value in exported_row.items()
-                    if field not in v2_latency_fields
+                    if field not in v2_latency_fields | v3_latency_fields
                 }
                 legacy_row["schema_version"] = "1"
                 legacy_row["analysis_fingerprint"] = legacy_latency_fingerprint
@@ -667,6 +723,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("Execution latency (ms)", latency_chart_text)
             self.assertIn("ROI delta vs baseline (bps)", latency_chart_text)
             self.assertIn("p_cost_up", latency_chart_text)
+            self.assertIn("p_use_down", latency_chart_text)
             self.assertIn("p_degrade", latency_chart_text)
             self.assertIn('data-source-kind="official"', latency_chart_text)
             self.assertIn('data-latency-ms="200"', latency_chart_text)
@@ -674,6 +731,12 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("data-stake-use=", latency_chart_text)
             self.assertIn("data-stake-use-delta=", latency_chart_text)
             self.assertIn("data-stake-use-delta-ci-low=", latency_chart_text)
+            self.assertIn(
+                'data-stake-use-decline-hurdle-pp="10"', latency_chart_text
+            )
+            self.assertIn(
+                "data-stake-use-decline-probability=", latency_chart_text
+            )
             self.assertIn("data-entry-cost-delta-bps=", latency_chart_text)
             self.assertIn(
                 "data-entry-cost-increase-probability=", latency_chart_text
@@ -1259,6 +1322,14 @@ class BacktestTests(unittest.TestCase):
                 25,
                 [0, 200],
                 minimum_entry_cost_increase_bps=-1,
+            )
+        with self.assertRaises(ValueError):
+            run_latency_sweep(
+                Path("unused.db"),
+                [60],
+                25,
+                [0, 200],
+                minimum_stake_utilization_decline=1.01,
             )
 
 
