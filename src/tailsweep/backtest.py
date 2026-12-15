@@ -253,6 +253,7 @@ class LatencySweepRow:
     roi_delta_ci_high: float | None
     minimum_roi_degradation: float
     degradation_probability: float | None
+    joint_harm_probability: float | None
     bootstrap_samples: int
     bootstrap_block_size: int
     seed: int
@@ -876,6 +877,26 @@ def run_latency_sweep(
                         ),
                         threshold=minimum_entry_cost_increase_bps,
                     )
+                    joint_harm_probability = (
+                        _paired_bootstrap_latency_joint_harm_probability(
+                            common_results,
+                            baseline_results,
+                            stake=stake,
+                            samples=bootstrap_samples,
+                            block_size=bootstrap_block_size,
+                            seed=(
+                                f"{seed}:{source}:{cutoff}:{latency}:"
+                                "latency-joint-harm"
+                            ),
+                            minimum_stake_utilization_decline=(
+                                minimum_stake_utilization_decline
+                            ),
+                            minimum_entry_cost_increase_bps=(
+                                minimum_entry_cost_increase_bps
+                            ),
+                            minimum_roi_degradation=minimum_roi_degradation,
+                        )
+                    )
                 else:
                     mean_stake_utilization = None
                     stake_utilization_delta = None
@@ -885,6 +906,7 @@ def run_latency_sweep(
                     entry_cost = entry_cost_delta = None
                     entry_cost_delta_ci_low = entry_cost_delta_ci_high = None
                     entry_cost_increase_probability = None
+                    joint_harm_probability = None
                 if roi is None or baseline_roi is None:
                     roi_delta = ci_low = ci_high = degradation_probability = None
                 else:
@@ -952,6 +974,7 @@ def run_latency_sweep(
                         roi_delta_ci_high=ci_high,
                         minimum_roi_degradation=minimum_roi_degradation,
                         degradation_probability=degradation_probability,
+                        joint_harm_probability=joint_harm_probability,
                         bootstrap_samples=bootstrap_samples,
                         bootstrap_block_size=bootstrap_block_size,
                         seed=seed,
@@ -2144,6 +2167,49 @@ def _paired_bootstrap_entry_cost_delta(
     )
 
 
+def _paired_bootstrap_latency_joint_harm_probability(
+    current: list[Result],
+    baseline: list[Result],
+    *,
+    stake: float,
+    samples: int,
+    block_size: int,
+    seed: str,
+    minimum_stake_utilization_decline: float,
+    minimum_entry_cost_increase_bps: float,
+    minimum_roi_degradation: float,
+) -> float:
+    """Support that three practical latency harms occur in the same paired draw."""
+    if len(current) != len(baseline) or not current:
+        raise ValueError("paired bootstrap requires equal non-empty samples")
+    rng = random.Random(seed)
+    joint_exceedances = 0
+    for _ in range(samples):
+        indices = _resample_indices(len(current), block_size, rng)
+        current_draw = [current[index] for index in indices]
+        baseline_draw = [baseline[index] for index in indices]
+        utilization_delta = sum(
+            (current[index].spent - baseline[index].spent) / stake
+            for index in indices
+        ) / len(indices)
+        entry_cost_delta_bps = (
+            _entry_cost_per_share(current_draw)
+            / _entry_cost_per_share(baseline_draw)
+            - 1
+        ) * 10_000
+        current_spent = sum(row.spent for row in current_draw)
+        baseline_spent = sum(row.spent for row in baseline_draw)
+        current_roi = sum(row.pnl for row in current_draw) / current_spent
+        baseline_roi = sum(row.pnl for row in baseline_draw) / baseline_spent
+        if (
+            utilization_delta < -minimum_stake_utilization_decline
+            and entry_cost_delta_bps > minimum_entry_cost_increase_bps
+            and baseline_roi - current_roi > minimum_roi_degradation
+        ):
+            joint_exceedances += 1
+    return joint_exceedances / samples
+
+
 def _paired_bootstrap_best_fixed_delta(
     signal: list[Result],
     always_up: list[Result],
@@ -3312,7 +3378,7 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             "source  cutoff  latency  eligible  common  retained  common_pnl  "
             "common_roi  stake_use  use_delta  use_delta_95%_ci  p_use_down  entry_cost  "
             "entry_delta_bps  entry_delta_95%_ci  "
-            "p_cost_up  delta_vs_base          delta_95%_ci  p_degrade"
+            "p_cost_up  delta_vs_base          delta_95%_ci  p_degrade  p_joint"
         )
     ]
     for row in rows:
@@ -3357,6 +3423,11 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             if row.degradation_probability is not None
             else f"{'n/a':>9}"
         )
+        joint_harm_probability = (
+            f"{row.joint_harm_probability:>7.1%}"
+            if row.joint_harm_probability is not None
+            else f"{'n/a':>7}"
+        )
         entry_cost = (
             f"{row.entry_cost_per_share:>10.4f}"
             if row.entry_cost_per_share is not None
@@ -3387,7 +3458,7 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             f"{stake_utilization_decline_probability}  {entry_cost}  "
             f"{entry_cost_delta}  {entry_cost_delta_ci}  "
             f"{entry_cost_increase_probability}  {delta}  {delta_ci}  "
-            f"{degradation_probability}"
+            f"{degradation_probability}  {joint_harm_probability}"
         )
     lines.append(
         "Common support: PnL/ROI use only market slugs eligible at every requested latency; "
@@ -3440,6 +3511,12 @@ def format_latency_sweep(rows: list[LatencySweepRow]) -> str:
             "resamples whose stake-use decline, entry-cost increase and "
             "baseline-minus-current ROI respectively strictly exceed their predeclared "
             "hurdles; they are not p-values."
+        )
+        lines.append(
+            "Joint practical harm: p_joint is the share of one common set of paired "
+            "bootstrap resamples in which all three predeclared hurdles are crossed "
+            "simultaneously; it is not a posterior probability or a multiplicity "
+            "correction."
         )
     return "\n".join(lines)
 

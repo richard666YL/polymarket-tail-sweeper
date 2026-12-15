@@ -487,6 +487,8 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(official_sweep[0].minimum_roi_degradation, 0.005)
             self.assertEqual(official_sweep[0].degradation_probability, 0.0)
             self.assertEqual(official_sweep[1].degradation_probability, 1.0)
+            self.assertEqual(official_sweep[0].joint_harm_probability, 0.0)
+            self.assertEqual(official_sweep[1].joint_harm_probability, 1.0)
             self.assertAlmostEqual(
                 official_sweep[1].roi_delta_ci_low, official_sweep[1].roi_delta
             )
@@ -509,6 +511,8 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("p_cost_up", sweep_report)
             self.assertIn("Execution cost", sweep_report)
             self.assertIn("p_degrade", sweep_report)
+            self.assertIn("p_joint", sweep_report)
+            self.assertIn("Joint practical harm", sweep_report)
             self.assertIn("Common support", sweep_report)
             self.assertIn("Exploratory warning", sweep_report)
             self.assertIn("Degenerate bootstrap warning", sweep_report)
@@ -577,7 +581,7 @@ class BacktestTests(unittest.TestCase):
                     for row in latency_export_rows
                 )
             )
-            self.assertEqual(latency_export_rows[0]["schema_version"], "3")
+            self.assertEqual(latency_export_rows[0]["schema_version"], "4")
             self.assertEqual(
                 latency_export_rows[0]["requested_latencies_ms"], "[0,200]"
             )
@@ -587,6 +591,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn(
                 "stake_utilization_decline_probability", latency_export_rows[0]
             )
+            self.assertIn("joint_harm_probability", latency_export_rows[0])
             self.assertIn("degradation_probability", latency_export_rows[0])
             self.assertNotIn("slug", latency_export_rows[0])
             verified_latency_fingerprint, latency_database_verified = (
@@ -601,6 +606,7 @@ class BacktestTests(unittest.TestCase):
             self.assertTrue(latency_database_verified)
             self.assertIsNotNone(latency_fieldnames)
 
+            v4_latency_fields = {"joint_harm_probability"}
             v3_latency_fields = {
                 "minimum_stake_utilization_decline",
                 "stake_utilization_decline_probability",
@@ -612,19 +618,53 @@ class BacktestTests(unittest.TestCase):
                 "stake_utilization_delta_ci_high",
             }
 
+            legacy_v3_csv = Path(directory) / "latency_sweep_v3.csv"
+            legacy_v3_fingerprint = latency_sweep_fingerprint(
+                sweep, **latency_fingerprint_kwargs, schema_version=3
+            )
+            legacy_v3_fieldnames = [
+                field for field in latency_fieldnames if field not in v4_latency_fields
+            ]
+            legacy_v3_rows = []
+            for exported_row in latency_export_rows:
+                legacy_row = {
+                    field: value
+                    for field, value in exported_row.items()
+                    if field not in v4_latency_fields
+                }
+                legacy_row["schema_version"] = "3"
+                legacy_row["analysis_fingerprint"] = legacy_v3_fingerprint
+                legacy_v3_rows.append(legacy_row)
+            with legacy_v3_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(
+                    handle,
+                    fieldnames=legacy_v3_fieldnames,
+                    lineterminator="\n",
+                )
+                writer.writeheader()
+                writer.writerows(legacy_v3_rows)
+            verified_legacy_v3_fingerprint, _ = verify_latency_sweep_csv(
+                legacy_v3_csv
+            )
+            self.assertEqual(
+                verified_legacy_v3_fingerprint, legacy_v3_fingerprint
+            )
+
             legacy_v2_csv = Path(directory) / "latency_sweep_v2.csv"
             legacy_v2_fingerprint = latency_sweep_fingerprint(
                 sweep, **latency_fingerprint_kwargs, schema_version=2
             )
             legacy_v2_fieldnames = [
-                field for field in latency_fieldnames if field not in v3_latency_fields
+                field
+                for field in latency_fieldnames
+                if field not in v3_latency_fields | v4_latency_fields
             ]
             legacy_v2_rows = []
             for exported_row in latency_export_rows:
                 legacy_row = {
                     field: value
                     for field, value in exported_row.items()
-                    if field not in v3_latency_fields
+                    if field not in v3_latency_fields | v4_latency_fields
                 }
                 legacy_row["schema_version"] = "2"
                 legacy_row["analysis_fingerprint"] = legacy_v2_fingerprint
@@ -651,14 +691,14 @@ class BacktestTests(unittest.TestCase):
             legacy_latency_fieldnames = [
                 field
                 for field in latency_fieldnames
-                if field not in v2_latency_fields | v3_latency_fields
+                if field not in v2_latency_fields | v3_latency_fields | v4_latency_fields
             ]
             legacy_latency_rows = []
             for exported_row in latency_export_rows:
                 legacy_row = {
                     field: value
                     for field, value in exported_row.items()
-                    if field not in v2_latency_fields | v3_latency_fields
+                    if field not in v2_latency_fields | v3_latency_fields | v4_latency_fields
                 }
                 legacy_row["schema_version"] = "1"
                 legacy_row["analysis_fingerprint"] = legacy_latency_fingerprint
@@ -725,6 +765,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn("p_cost_up", latency_chart_text)
             self.assertIn("p_use_down", latency_chart_text)
             self.assertIn("p_degrade", latency_chart_text)
+            self.assertIn("p_joint", latency_chart_text)
             self.assertIn('data-source-kind="official"', latency_chart_text)
             self.assertIn('data-latency-ms="200"', latency_chart_text)
             self.assertIn('data-common-markets="1"', latency_chart_text)
@@ -744,6 +785,7 @@ class BacktestTests(unittest.TestCase):
             self.assertIn(
                 "data-roi-degradation-probability=", latency_chart_text
             )
+            self.assertIn("data-joint-harm-probability=", latency_chart_text)
             self.assertIn('data-bootstrap-samples="100"', latency_chart_text)
             self.assertNotIn("btc-updown-5m-1000", latency_chart_text)
             with self.assertRaisesRegex(ValueError, "analysis_fingerprint"):

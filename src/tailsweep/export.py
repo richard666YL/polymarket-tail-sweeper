@@ -146,7 +146,7 @@ LATENCY_SWEEP_V2_FIELDS = (
     ]
     + LATENCY_SWEEP_V1_FIELDS[16:]
 )
-LATENCY_SWEEP_FIELDS = (
+LATENCY_SWEEP_V3_FIELDS = (
     LATENCY_SWEEP_V2_FIELDS[:20]
     + [
         "minimum_stake_utilization_decline",
@@ -154,7 +154,12 @@ LATENCY_SWEEP_FIELDS = (
     ]
     + LATENCY_SWEEP_V2_FIELDS[20:]
 )
-LATENCY_SWEEP_SCHEMA_VERSION = 3
+LATENCY_SWEEP_FIELDS = (
+    LATENCY_SWEEP_V3_FIELDS[:37]
+    + ["joint_harm_probability"]
+    + LATENCY_SWEEP_V3_FIELDS[37:]
+)
+LATENCY_SWEEP_SCHEMA_VERSION = 4
 LATENCY_SWEEP_METADATA_FIELDS = LATENCY_SWEEP_FIELDS[:10]
 
 CALIBRATION_V1_FIELDS = [
@@ -366,7 +371,7 @@ def latency_sweep_fingerprint(
     schema_version: int = LATENCY_SWEEP_SCHEMA_VERSION,
 ) -> str:
     """Hash canonical latency-sweep inputs and aggregate paired results."""
-    if schema_version not in {1, 2, LATENCY_SWEEP_SCHEMA_VERSION}:
+    if schema_version not in {1, 2, 3, LATENCY_SWEEP_SCHEMA_VERSION}:
         raise ValueError(
             f"unsupported latency fingerprint schema_version {schema_version}"
         )
@@ -376,6 +381,8 @@ def latency_sweep_fingerprint(
         key=lambda item: (item.source_kind, item.cutoff, item.latency_ms),
     ):
         serialized = asdict(row)
+        if schema_version <= 3:
+            serialized.pop("joint_harm_probability")
         if schema_version <= 2:
             serialized.pop("minimum_stake_utilization_decline")
             serialized.pop("stake_utilization_decline_probability")
@@ -582,6 +589,8 @@ def verify_latency_sweep_csv(
             reader = csv.DictReader(handle)
             if reader.fieldnames == LATENCY_SWEEP_FIELDS:
                 csv_schema_version = LATENCY_SWEEP_SCHEMA_VERSION
+            elif reader.fieldnames == LATENCY_SWEEP_V3_FIELDS:
+                csv_schema_version = 3
             elif reader.fieldnames == LATENCY_SWEEP_V2_FIELDS:
                 csv_schema_version = 2
             elif reader.fieldnames == LATENCY_SWEEP_V1_FIELDS:
@@ -788,6 +797,15 @@ def verify_latency_sweep_csv(
                 "degradation_probability",
                 optional=True,
             ),
+            joint_harm_probability=(
+                _stake_csv_float(
+                    raw["joint_harm_probability"],
+                    "joint_harm_probability",
+                    optional=True,
+                )
+                if csv_schema_version >= 4
+                else None
+            ),
             bootstrap_samples=_stake_csv_int(
                 raw["bootstrap_samples"], "bootstrap_samples"
             ),
@@ -806,6 +824,7 @@ def verify_latency_sweep_csv(
         "stake_utilization_decline_probability",
         "entry_cost_increase_probability",
         "degradation_probability",
+        "joint_harm_probability",
     )
     for row_number, row in enumerate(parsed_rows, start=2):
         key = (row.source_kind, row.cutoff, row.latency_ms)
@@ -849,6 +868,10 @@ def verify_latency_sweep_csv(
             raise ValueError(f"invalid mean_stake_utilization at row {row_number}")
         if not 0 <= row.minimum_stake_utilization_decline <= 1:
             raise ValueError(f"invalid stake-utilization hurdle at row {row_number}")
+        if csv_schema_version >= 4 and (
+            (row.common_markets == 0) != (row.joint_harm_probability is None)
+        ):
+            raise ValueError(f"invalid joint_harm_probability presence at row {row_number}")
         if row.spent < 0 or row.bootstrap_samples <= 0 or row.bootstrap_block_size <= 0:
             raise ValueError(f"invalid non-negative configuration at row {row_number}")
         if (
@@ -2252,6 +2275,11 @@ def write_latency_sweep_chart(
                 if row.degradation_probability is None
                 else f"{row.degradation_probability:.3f}"
             )
+            p_joint = (
+                "n/a"
+                if row.joint_harm_probability is None
+                else f"{row.joint_harm_probability:.3f}"
+            )
             tooltip = (
                 f"{source_kind} cutoff {cutoff}s; latency {row.latency_ms} ms; "
                 f"ROI delta {row.roi_delta * 10_000:.1f} bps; 95% CI "
@@ -2263,7 +2291,8 @@ def write_latency_sweep_chart(
                 f"{entry_cost}; entry delta "
                 f"{entry_delta}; entry-delta 95% CI {entry_ci}; p_cost_up {p_cost} "
                 f"above {row.minimum_entry_cost_increase_bps:g} bps; p_degrade "
-                f"{p_degrade} above {row.minimum_roi_degradation * 10_000:g} bps"
+                f"{p_degrade} above {row.minimum_roi_degradation * 10_000:g} bps; "
+                f"p_joint {p_joint} crossing all three hurdles in the same resample"
             )
             lines.extend(
                 [
@@ -2287,6 +2316,8 @@ def write_latency_sweep_chart(
                         f'{row.entry_cost_increase_probability:.12g}" '
                         f'data-roi-degradation-probability="'
                         f'{row.degradation_probability:.12g}" '
+                        f'data-joint-harm-probability="'
+                        f'{row.joint_harm_probability:.12g}" '
                         f'data-bootstrap-samples="{row.bootstrap_samples}" '
                         f'data-bootstrap-block-size="{row.bootstrap_block_size}" '
                         f'data-seed="{row.seed}">'
