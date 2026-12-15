@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from tailsweep.backtest import (
     Eligibility,
     Result,
+    _paired_bootstrap_latency_harm_probabilities,
     format_direction_economic_benchmark,
     format_eligibility_report,
     format_latency_sweep,
@@ -489,6 +490,15 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(official_sweep[1].degradation_probability, 1.0)
             self.assertEqual(official_sweep[0].joint_harm_probability, 0.0)
             self.assertEqual(official_sweep[1].joint_harm_probability, 1.0)
+            for row in official_sweep:
+                self.assertLessEqual(
+                    row.joint_harm_probability,
+                    min(
+                        row.stake_utilization_decline_probability,
+                        row.entry_cost_increase_probability,
+                        row.degradation_probability,
+                    ),
+                )
             self.assertAlmostEqual(
                 official_sweep[1].roi_delta_ci_low, official_sweep[1].roi_delta
             )
@@ -1815,6 +1825,49 @@ class StatisticalReportTests(unittest.TestCase):
         )[0]
         self.assertAlmostEqual(blocked.roi_ci_low, blocked.roi)
         self.assertAlmostEqual(blocked.roi_ci_high, blocked.roi)
+
+    def test_latency_harm_support_uses_one_shared_resample_stream(self) -> None:
+        baseline = [
+            self._result("a", 5, True, shares=45, spent=25),
+            self._result("b", -5, False, shares=40, spent=25),
+            self._result("c", 10, True, shares=50, spent=25),
+            self._result("d", -10, False, shares=35, spent=25),
+        ]
+        current = [
+            self._result("a", 1, True, shares=20, spent=10),
+            self._result("b", -4, False, shares=50, spent=20),
+            self._result("c", 8, True, shares=30, spent=25),
+            self._result("d", -7, False, shares=15, spent=15),
+        ]
+        probabilities = _paired_bootstrap_latency_harm_probabilities(
+            current,
+            baseline,
+            stake=25,
+            samples=1_000,
+            block_size=1,
+            seed="shared-support",
+            minimum_stake_utilization_decline=0.1,
+            minimum_entry_cost_increase_bps=100,
+            minimum_roi_degradation=0.01,
+        )
+        self.assertEqual(
+            probabilities,
+            _paired_bootstrap_latency_harm_probabilities(
+                current,
+                baseline,
+                stake=25,
+                samples=1_000,
+                block_size=1,
+                seed="shared-support",
+                minimum_stake_utilization_decline=0.1,
+                minimum_entry_cost_increase_bps=100,
+                minimum_roi_degradation=0.01,
+            ),
+        )
+        *marginal_probabilities, joint_probability = probabilities
+        self.assertGreater(joint_probability, 0)
+        self.assertLess(joint_probability, 1)
+        self.assertLessEqual(joint_probability, min(marginal_probabilities))
 
     def test_report_labels_method_and_small_samples(self) -> None:
         report = format_report(
