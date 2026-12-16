@@ -57,6 +57,20 @@ from tailsweep.storage import Store
 
 
 class ContinuousIntegrationTests(unittest.TestCase):
+    def test_research_protocol_discloses_ai_assistance_and_preregistration(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        protocol = (root / "RESEARCH_PROTOCOL.md").read_text(encoding="utf-8")
+
+        self.assertIn("[RESEARCH_PROTOCOL.md](RESEARCH_PROTOCOL.md)", readme)
+        self.assertIn("AI 工具协助", readme)
+        self.assertIn("AI-assisted research", protocol)
+        self.assertIn("database_sha256", protocol)
+        self.assertIn("code_commit_sha", protocol)
+        self.assertIn("practical_effect_hurdles", protocol)
+        self.assertIn("must not be interpreted", protocol)
+        self.assertIn("do not replace missing observations", protocol)
+
     def test_ci_pins_actions_and_runs_declared_quality_checks(self) -> None:
         workflow = (
             Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
